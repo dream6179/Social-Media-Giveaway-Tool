@@ -1,0 +1,449 @@
+<!DOCTYPE html>
+<html lang="zh-Hant" data-theme="christmas_beige">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>節慶社群抽卡派獎平台｜2026 聖誕節・2027 跨年夜</title>
+  <meta name="description" content="全年度大型節日社群抽卡派獎平台，溫暖護眼米色系設計，支援跨節日抽獎券與好運值繼承、公開透明動態機率與冷卻期自動派獎。" />
+  <meta name="theme-color" content="#F7F3EC" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <link rel="icon" type="image/svg+xml" href="/icons/icon.svg" />
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;600;700&family=Noto+Serif+TC:wght@600;700&family=Plus+Jakarta+Sans:wght@500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="ambient-glow" aria-hidden="true"></div>
+  <div id="confetti-layer" class="confetti-layer" aria-hidden="true"></div>
+
+  <!-- Top Navigation & Utility Bar -->
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="event-picker-group">
+        <span class="brand-emblem" aria-hidden="true" id="brand-emblem">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="8" width="18" height="4" rx="1"/>
+            <path d="M12 8v13"/>
+            <path d="M19 12v7a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-7"/>
+            <path d="M7.5 8a2.5 2.5 0 0 1 0-5C11 3 12 8 12 8s1-5 4.5-5a2.5 2.5 0 0 1 0 5"/>
+          </svg>
+        </span>
+        <label for="event-selector" class="sr-only">選擇節日活動卡池</label>
+        <div class="select-shell">
+          <select id="event-selector" class="event-select" aria-label="活動卡池選單">
+            <option value="xmas_2026">2026 聖誕節（載入中...）</option>
+          </select>
+          <svg class="select-chevron" viewBox="0 0 20 20" width="16" height="16" fill="currentColor" aria-hidden="true">
+            <path fill-rule="evenodd" d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z" clip-rule="evenodd"/>
+          </svg>
+        </div>
+      </div>
+
+      <nav class="toolbar" aria-label="功能工具列">
+        <button id="btn-redeem" type="button" class="tool-btn" title="兌換 16 字直播序號">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M2 9a3 3 0 0 1 0 6v2a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-2a3 3 0 0 1 0-6V7a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2Z"/>
+            <path d="M13 5v2"/><path d="M13 17v2"/><path d="M13 11v2"/>
+          </svg>
+          <span class="tool-label">序號兌換</span>
+        </button>
+
+        <button id="btn-audio" type="button" class="tool-btn" title="音效與背景音樂設定">
+          <svg id="audio-icon-svg" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/>
+            <path d="M15.54 8.46a5 5 0 0 1 0 7.07"/>
+            <path d="M19.07 4.93a10 10 0 0 1 0 14.14"/>
+          </svg>
+          <span class="tool-label">音效設定</span>
+        </button>
+
+        <button id="btn-profile" type="button" class="tool-btn" title="個人資料編輯">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="8" r="4"/>
+            <path d="M20 21a8 8 0 1 0-16 0"/>
+          </svg>
+          <span class="tool-label" id="profile-btn-label">個人資料</span>
+        </button>
+
+        <button id="btn-share" type="button" class="tool-btn" title="分享活動給朋友">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/>
+            <line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/>
+            <line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/>
+          </svg>
+          <span class="tool-label">分享</span>
+        </button>
+      </nav>
+    </div>
+  </header>
+
+  <!-- Main Content -->
+  <main class="container">
+    <!-- Event Hero Header -->
+    <section class="hero-header" aria-live="polite">
+      <div class="hero-meta-row">
+        <span id="event-status-badge" class="status-badge status-open">開放抽卡中</span>
+        <span id="pool-category-chip" class="category-chip">節慶卡池・跨節日共享券與好運值</span>
+      </div>
+      <h1 id="event-title" class="hero-title">2026 聖誕節</h1>
+      <p id="event-subtitle" class="hero-subtitle">溫暖冬夜社群專屬派獎・免登入先看公示機率，點擊抽卡再完成註冊綁定</p>
+      <div id="countdown-strip" class="countdown-strip hidden">
+        <span class="countdown-label" id="countdown-label">距離冷卻期派信</span>
+        <span class="countdown-time" id="countdown-value">--:--:--</span>
+      </div>
+    </section>
+
+    <!-- Dispatch Lock Banner (shown when current user/event enters dispatch lock window) -->
+    <div id="dispatch-lock-banner" class="alert-banner alert-lock hidden" role="status">
+      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+        <rect x="3" y="11" width="18" height="11" rx="2" ry="2"/>
+        <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
+      </svg>
+      <span id="dispatch-lock-banner-text">派信作業中暫停修改，急件請聯繫 x778888778@gmail.com</span>
+    </div>
+
+    <!-- Primary Gacha Stage Card -->
+    <section class="stage-card" id="gacha-stage-card">
+      <!-- OPEN STATE -->
+      <div id="stage-open" class="stage-open">
+        <div class="metrics-bar">
+          <div class="metric-box">
+            <div class="metric-head">
+              <span class="metric-title">剩餘抽獎券</span>
+              <span class="metric-tag" id="ticket-pool-tag">festival</span>
+            </div>
+            <div class="metric-value-row">
+              <strong id="ticket-count" class="metric-number">--</strong>
+              <span class="metric-unit" id="ticket-hint">登入免費領取 1 張</span>
+            </div>
+          </div>
+
+          <div class="metric-box metric-luck">
+            <div class="metric-head">
+              <span class="metric-title">好運值加成（大獎權重）</span>
+              <span class="metric-multiplier" id="luck-multiplier">1.00x</span>
+            </div>
+            <div class="luck-bar-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="luck-progress-bar">
+              <div class="luck-bar-fill" id="luck-bar-fill" style="width: 0%;"></div>
+            </div>
+            <div class="luck-caption">
+              <span id="luck-points-text">0 / 100 點</span>
+              <span class="luck-note">未中 SSR 每次 +10，滿百保底（同卡池跨節日繼承）</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- 3D Flip Gacha Card Showcase -->
+        <div class="card-arena">
+          <div class="gacha-card" id="gacha-card">
+            <!-- Card Front (Sealed) -->
+            <div class="card-face card-front">
+              <div class="card-ornament-frame">
+                <div class="card-corner tl"></div>
+                <div class="card-corner tr"></div>
+                <div class="card-corner bl"></div>
+                <div class="card-corner br"></div>
+                <div class="card-crest" id="card-crest" aria-hidden="true">
+                  <svg viewBox="0 0 80 80" width="76" height="76" fill="none">
+                    <circle cx="40" cy="40" r="34" stroke="currentColor" stroke-width="1.5" stroke-dasharray="4 4" opacity="0.5"/>
+                    <rect x="20" y="36" width="40" height="26" rx="5" fill="var(--accent-primary)"/>
+                    <rect x="16" y="29" width="48" height="10" rx="4" fill="var(--accent-secondary)"/>
+                    <rect x="36" y="29" width="8" height="33" fill="var(--accent-gold)"/>
+                    <path d="M40 29 C32 17, 21 20, 26 29 Z" fill="var(--accent-gold)"/>
+                    <path d="M40 29 C48 17, 59 20, 54 29 Z" fill="var(--accent-gold)"/>
+                    <circle cx="40" cy="29" r="3.5" fill="#FFFDF9"/>
+                  </svg>
+                </div>
+                <div class="card-front-eyebrow" id="card-front-eyebrow">FESTIVE COLLECTION</div>
+                <div class="card-front-title" id="card-front-title">2026 聖誕幸運禮盒</div>
+                <p class="card-front-desc">點擊下方按鈕揭曉專屬獎勵，限量序號將於冷卻期寄送至綁定信箱</p>
+              </div>
+            </div>
+
+            <!-- Card Back (Revealed Prize) -->
+            <div class="card-face card-back" id="card-back">
+              <div class="card-ornament-frame result-frame">
+                <span class="result-tier-pill" id="result-tier">SSR</span>
+                <h2 class="result-prize-name" id="result-prize-name">獎品名稱</h2>
+                <p class="result-prize-desc" id="result-prize-desc"></p>
+                <div class="result-fortune hidden" id="result-fortune"></div>
+                <div class="result-dispatch-note" id="result-dispatch-note"></div>
+                <button type="button" class="btn-secondary btn-reset-card" id="btn-reset-card">收起卡片・準備下一抽</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Primary Action Area -->
+        <div class="stage-actions">
+          <button id="btn-draw" type="button" class="btn-primary btn-draw">
+            <span class="btn-draw-main" id="btn-draw-label">立即抽卡（消耗 1 張抽獎券）</span>
+          </button>
+          <div class="stage-helper-row">
+            <button id="btn-inline-redeem" type="button" class="link-btn">手上有直播 16 字序號？立即兌換抽獎券 →</button>
+            <span id="user-inline-status" class="user-inline-status"></span>
+          </div>
+        </div>
+      </div>
+
+      <!-- LOCKED STATE (e.g., 2027 跨年夜) -->
+      <div id="stage-locked" class="stage-locked hidden">
+        <div class="locked-emblem" aria-hidden="true">
+          <svg viewBox="0 0 88 88" width="84" height="84" fill="none">
+            <circle cx="44" cy="44" r="38" fill="var(--accent-soft)" stroke="var(--accent-gold)" stroke-width="1.5"/>
+            <rect x="28" y="40" width="32" height="24" rx="6" fill="var(--accent-primary)"/>
+            <path d="M34 40V32a10 10 0 0 1 20 0v8" stroke="var(--accent-primary)" stroke-width="4" stroke-linecap="round"/>
+            <circle cx="44" cy="51" r="3.2" fill="#FFFDF9"/>
+            <path d="M44 54v5" stroke="#FFFDF9" stroke-width="2.6" stroke-linecap="round"/>
+          </svg>
+        </div>
+        <h2 class="locked-title" id="locked-title">尚未開放，敬請期待</h2>
+        <p class="locked-desc" id="locked-desc">
+          本檔期節日卡池目前處於籌備鎖定狀態，抽卡區暫不開放。
+          你在「2026 聖誕節」未用完的 <strong>festival</strong> 抽獎券與累積好運值，皆會於開放後無縫繼承！
+        </p>
+        <div class="locked-actions">
+          <button type="button" id="btn-back-open-event" class="btn-primary">前往目前開放中的活動卡池</button>
+        </div>
+      </div>
+
+      <!-- COOLDOWN / ENDED STATE -->
+      <div id="stage-cooldown" class="stage-locked hidden">
+        <div class="locked-emblem" aria-hidden="true">
+          <svg viewBox="0 0 88 88" width="84" height="84" fill="none">
+            <circle cx="44" cy="44" r="38" fill="var(--accent-soft)" stroke="var(--accent-gold)" stroke-width="1.5"/>
+            <rect x="24" y="31" width="40" height="28" rx="5" stroke="var(--accent-primary)" stroke-width="3" fill="#FFFDF9"/>
+            <path d="M26 34l18 13 18-13" stroke="var(--accent-secondary)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </div>
+        <h2 class="locked-title" id="cooldown-title">冷卻期批次派信中</h2>
+        <p class="locked-desc" id="cooldown-desc">
+          本檔期抽卡已結束，系統正依序核對並派送限量獎品序號至得獎者信箱。請至下方「我的中獎紀錄」追蹤派信狀態。
+        </p>
+      </div>
+    </section>
+
+    <!-- Tabbed Information Area -->
+    <section class="tabs-card" aria-label="獎池與個人紀錄">
+      <div class="tabs-header" role="tablist">
+        <button id="tab-btn-pool" type="button" class="tab-btn active" role="tab" aria-selected="true" aria-controls="panel-pool">
+          公示獎池與機率
+        </button>
+        <button id="tab-btn-history" type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-history">
+          我的中獎紀錄
+          <span id="history-count-badge" class="tab-count hidden">0</span>
+        </button>
+      </div>
+
+      <!-- Panel 1: Public Prize Pool -->
+      <div id="panel-pool" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-pool">
+        <div class="odds-notice">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/>
+          </svg>
+          <p>限量獎項抽完後將標記為「已全數抽出」，該獎項機率將依剩餘獎項權重自動等比例重新分配。</p>
+        </div>
+        <div id="prize-list" class="prize-list" aria-live="polite">
+          <div class="empty-state">正在載入公示獎池資料...</div>
+        </div>
+      </div>
+
+      <!-- Panel 2: My Winning History -->
+      <div id="panel-history" class="tab-panel hidden" role="tabpanel" aria-labelledby="tab-btn-history">
+        <div id="history-guest-prompt" class="empty-state hidden">
+          <p>登入後即可查看所有節日卡池的中獎紀錄與冷卻期派信狀態。</p>
+          <button type="button" id="btn-history-login" class="btn-primary btn-sm">立即登入 / 註冊</button>
+        </div>
+        <div id="history-list" class="history-list"></div>
+      </div>
+    </section>
+
+    <footer class="site-footer">
+      <p>節慶社群抽卡派獎平台・明亮護眼米色主題・高併發防超發保障</p>
+      <p>派獎發信與客服協助：<a href="mailto:x778888778@gmail.com">x778888778@gmail.com</a></p>
+    </footer>
+  </main>
+
+  <!-- Toast Notification -->
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+  <!-- ==================== MODALS ==================== -->
+
+  <!-- 1. Lazy Auth Modal (Login / Register) -->
+  <div id="modal-auth" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="auth-modal-title">
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <h2 id="auth-modal-title">登入或建立抽卡帳號</h2>
+        <button type="button" class="modal-close" data-close-modal="modal-auth" aria-label="關閉">&times;</button>
+      </div>
+      <div class="auth-switcher" role="tablist">
+        <button type="button" id="auth-tab-login" class="auth-switch-btn active" role="tab" aria-selected="true">已有帳號・登入</button>
+        <button type="button" id="auth-tab-register" class="auth-switch-btn" role="tab" aria-selected="false">首次參加・註冊</button>
+      </div>
+
+      <!-- Login Form -->
+      <form id="form-login" class="modal-form">
+        <div class="form-group">
+          <label for="login-identifier">Discord ID 或 收件用信箱</label>
+          <input id="login-identifier" name="identifier" type="text" autocomplete="username" placeholder="輸入已註冊的 DC ID 或 Email" required />
+        </div>
+        <div class="form-group">
+          <label for="login-password">自訂密碼</label>
+          <input id="login-password" name="password" type="password" autocomplete="current-password" placeholder="請輸入密碼" required />
+        </div>
+        <div id="login-error" class="form-error hidden"></div>
+        <button type="submit" id="btn-login-submit" class="btn-primary btn-full">登入帳號</button>
+      </form>
+
+      <!-- Register Form -->
+      <form id="form-register" class="modal-form hidden">
+        <div class="form-group">
+          <label for="reg-dc-id">Discord ID</label>
+          <input id="reg-dc-id" name="dc_id" type="text" autocomplete="username" placeholder="例如：your_name 或 Discord 數字 ID" required />
+        </div>
+        <div class="form-group">
+          <label for="reg-email">收件用信箱 (Email)</label>
+          <input id="reg-email" name="email" type="email" autocomplete="email" placeholder="中獎序號將於冷卻期寄送至此信箱" required />
+          <small class="form-hint">為防範分身洗池，每位玩家限綁定一組信箱（Gmail 點號與 +別名將視為同一信箱）。</small>
+        </div>
+        <div class="form-group">
+          <label for="reg-password">自訂密碼（至少 6 碼）</label>
+          <input id="reg-password" name="password" type="password" autocomplete="new-password" minlength="6" placeholder="請設定專屬密碼（後端 PBKDF2 加密保存）" required />
+        </div>
+        <div id="register-error" class="form-error hidden"></div>
+        <button type="submit" id="btn-register-submit" class="btn-primary btn-full">完成註冊並領取免費抽獎券</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- 2. Ticket Code Redemption Modal -->
+  <div id="modal-redeem" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="redeem-modal-title">
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <h2 id="redeem-modal-title">兌換 16 字直播序號</h2>
+        <button type="button" class="modal-close" data-close-modal="modal-redeem" aria-label="關閉">&times;</button>
+      </div>
+      <form id="form-redeem" class="modal-form">
+        <p class="modal-intro">輸入直播間發放的 16 碼英數字序號，系統將自動忽略大小寫與連字號並為對應卡池增加抽獎券。</p>
+        <div class="form-group">
+          <label for="redeem-code-input">抽獎券序號（xxxx-xxxx-xxxx-xxxx）</label>
+          <input id="redeem-code-input" name="code" type="text" class="code-input" maxlength="19" autocomplete="off" spellcheck="false" placeholder="XXXX-XXXX-XXXX-XXXX" required />
+        </div>
+        <div id="redeem-feedback" class="form-error hidden"></div>
+        <button type="submit" id="btn-redeem-submit" class="btn-primary btn-full">立即兌換抽獎券</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- 3. Audio Settings Modal -->
+  <div id="modal-audio" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="audio-modal-title">
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <h2 id="audio-modal-title">音效與背景音樂設定</h2>
+        <button type="button" class="modal-close" data-close-modal="modal-audio" aria-label="關閉">&times;</button>
+      </div>
+      <div class="audio-panel">
+        <div class="audio-row">
+          <div class="audio-row-head">
+            <label for="toggle-bgm" class="audio-label">節慶背景音樂 (BGM)</label>
+            <label class="switch">
+              <input type="checkbox" id="toggle-bgm" />
+              <span class="slider"></span>
+            </label>
+          </div>
+          <div class="volume-control">
+            <span class="vol-caption">音量</span>
+            <input type="range" id="range-bgm" min="0" max="100" step="1" value="35" aria-label="背景音樂音量" />
+            <span class="vol-value" id="val-bgm">35%</span>
+          </div>
+        </div>
+
+        <div class="audio-row">
+          <div class="audio-row-head">
+            <label for="toggle-sfx" class="audio-label">按鈕與抽卡音效 (SFX)</label>
+            <label class="switch">
+              <input type="checkbox" id="toggle-sfx" />
+              <span class="slider"></span>
+            </label>
+          </div>
+          <div class="volume-control">
+            <span class="vol-caption">音量</span>
+            <input type="range" id="range-sfx" min="0" max="100" step="1" value="65" aria-label="音效音量" />
+            <span class="vol-value" id="val-sfx">65%</span>
+          </div>
+        </div>
+
+        <p class="audio-ios-note">
+          為確保 iOS Safari 與 Discord 內建瀏覽器穩定運作，網頁載入時絕不自動播放聲音，僅於你實際點擊按鈕互動後依上述設定解鎖音效，設定將自動保存於本機。
+        </p>
+      </div>
+    </div>
+  </div>
+
+  <!-- 4. Profile Edit Modal -->
+  <div id="modal-profile" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="profile-modal-title">
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <h2 id="profile-modal-title">個人資料編輯</h2>
+        <button type="button" class="modal-close" data-close-modal="modal-profile" aria-label="關閉">&times;</button>
+      </div>
+      <div class="profile-summary">
+        <div class="profile-kv">
+          <span class="kv-label">綁定 Discord ID</span>
+          <strong id="profile-dc-id" class="kv-val">-</strong>
+        </div>
+        <div class="profile-kv">
+          <span class="kv-label">目前收件信箱</span>
+          <strong id="profile-masked-email" class="kv-val">-</strong>
+        </div>
+      </div>
+
+      <div id="profile-lock-notice" class="alert-banner alert-lock hidden" role="alert">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <rect x="3" y="11" width="18" height="11" rx="2" ry="2"/>
+          <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
+        </svg>
+        <span id="profile-lock-text">派信作業中暫停修改，急件請聯繫 x778888778@gmail.com</span>
+      </div>
+
+      <form id="form-profile-email" class="modal-form">
+        <div class="form-group">
+          <label for="profile-new-email">修改收件用信箱</label>
+          <input id="profile-new-email" name="email" type="email" placeholder="請輸入新的收件信箱" required />
+        </div>
+        <div class="form-group">
+          <label for="profile-confirm-password">確認自訂密碼</label>
+          <input id="profile-confirm-password" name="password" type="password" autocomplete="current-password" placeholder="修改信箱須再次輸入密碼驗證" required />
+        </div>
+        <div id="profile-feedback" class="form-error hidden"></div>
+        <button type="submit" id="btn-profile-save" class="btn-primary btn-full">儲存新信箱</button>
+      </form>
+
+      <div class="modal-footer-actions">
+        <button type="button" id="btn-logout" class="btn-ghost-danger">登出目前帳號</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 5. Share Fallback Modal (Discord In-App Browser & Desktop compatible) -->
+  <div id="modal-share" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="share-modal-title">
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <h2 id="share-modal-title">分享節慶抽卡活動</h2>
+        <button type="button" class="modal-close" data-close-modal="modal-share" aria-label="關閉">&times;</button>
+      </div>
+      <div class="modal-form">
+        <p class="modal-intro">點擊一鍵複製，或長按下方純文字框全選複製（完整相容 Discord 內建瀏覽器）：</p>
+        <label for="share-text-box" class="sr-only">活動分享文字</label>
+        <textarea id="share-text-box" class="share-textarea" rows="4" readonly></textarea>
+        <button type="button" id="btn-copy-share" class="btn-primary btn-full">一鍵複製分享內容</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="/js/app.js"></script>
+</body>
+</html>

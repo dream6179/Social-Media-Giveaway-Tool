@@ -1,0 +1,13 @@
+{
+  "name": "festive-gacha-platform",
+  "version": "1.0.0",
+  "private": true,
+  "description": "全年度大型節日社群抽卡派獎平台 (Cloudflare Pages + Workers + SQLite/D1 + Resend)",
+  "scripts": {
+    "dev:worker": "npm --prefix worker run dev",
+    "dev:web": "npx serve web -l 8788",
+    "test": "npm --prefix worker test",
+    "deploy:worker": "npm --prefix worker run deploy",
+    "deploy:web": "npx --prefix worker wrangler pages deploy web --project-name festive-gacha"
+  }
+}

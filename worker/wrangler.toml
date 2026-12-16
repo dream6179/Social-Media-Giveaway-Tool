@@ -1,0 +1,30 @@
+name = "festive-gacha-api"
+main = "src/index.js"
+compatibility_date = "2025-04-01"
+workers_dev = true
+
+[vars]
+MAIL_FROM = "節慶活動派獎中心 <santa@mail.x778888778.com>"
+MAIL_REPLY_TO = "x778888778@gmail.com"
+SUPPORT_EMAIL = "x778888778@gmail.com"
+
+# SQLite-backed Durable Object (atomic single-writer SQLite engine — runs immediately without D1 token scope)
+[durable_objects]
+bindings = [
+  { name = "GACHA_STORE", class_name = "GachaStoreDO" }
+]
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["GachaStoreDO"]
+
+# Optional: If your Cloudflare API token includes D1:Edit permission, you can bind a D1 database below
+# and the Worker will automatically use D1 via src/db.js:
+# [[d1_databases]]
+# binding = "DB"
+# database_name = "festive-gacha-db"
+# database_id = "<your-d1-database-id>"
+
+# Cooldown email batch dispatch cron (every 5 minutes)
+[triggers]
+crons = ["*/5 * * * *"]
