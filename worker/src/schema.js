@@ -75,23 +75,128 @@ export const SCHEMA_STATEMENTS = [
     redeemed_at INTEGER NOT NULL,
     PRIMARY KEY (code, user_id)
   )`,
+  `CREATE TABLE IF NOT EXISTS schema_migrations (
+    id TEXT PRIMARY KEY,
+    applied_at INTEGER NOT NULL
+  )`,
   `CREATE INDEX IF NOT EXISTS idx_prizes_event ON prizes(event_id)`,
   `CREATE INDEX IF NOT EXISTS idx_prize_codes_available ON prize_codes(prize_id, status)`,
   `CREATE INDEX IF NOT EXISTS idx_draws_user ON draws(user_id, created_at DESC)`,
   `CREATE INDEX IF NOT EXISTS idx_draws_pending ON draws(email_status, event_id)`
 ];
 
+const XMAS_2026_PRIZES = [
+  {
+    id: 'xmas26_ssr_nitro_3m',
+    event_id: 'xmas_2026',
+    tier: 'SSR',
+    name: '3 個月份的 Nitro（US$28.49）',
+    description: 'Discord Nitro 3 個月尊榮方案（價值 US$28.49），高畫質直播與專屬動態頭像，限量 1 組。',
+    base_weight: 20,
+    is_grand_prize: 1,
+    is_unlimited: 0,
+    total_stock: 1,
+    codePrefix: 'NITRO3M-XMAS26'
+  },
+  {
+    id: 'xmas26_ssr_nitro_basic_1y',
+    event_id: 'xmas_2026',
+    tier: 'SSR',
+    name: '1 年份的 Nitro Basic（US$29.99）',
+    description: 'Discord Nitro Basic 1 年份方案（價值 US$29.99），全年隨心使用自訂表情與檔案上傳，限量 2 組。',
+    base_weight: 30,
+    is_grand_prize: 1,
+    is_unlimited: 0,
+    total_stock: 2,
+    codePrefix: 'NITROBASIC1Y-XMAS26'
+  },
+  {
+    id: 'xmas26_sr_steam_300',
+    event_id: 'xmas_2026',
+    tier: 'SR',
+    name: 'Steam 禮物卡 300 元',
+    description: 'Steam 平台 NT$300 禮物卡序號，聖誕冬季特賣必備，限量 5 組。',
+    base_weight: 100,
+    is_grand_prize: 0,
+    is_unlimited: 0,
+    total_stock: 5,
+    codePrefix: 'STEAM300-XMAS26'
+  },
+  {
+    id: 'xmas26_r_711_50',
+    event_id: 'xmas_2026',
+    tier: 'R',
+    name: '7-11 商品卡 50 元',
+    description: '7-ELEVEN NT$50 商品卡電子序號，冬夜暖心補給，限量 40 組。',
+    base_weight: 350,
+    is_grand_prize: 0,
+    is_unlimited: 0,
+    total_stock: 40,
+    codePrefix: '711CARD50-XMAS26'
+  },
+  {
+    id: 'xmas26_n_fortune',
+    event_id: 'xmas_2026',
+    tier: 'N',
+    name: '2026 聖誕暖心幸運祝福籤',
+    description: '附贈節慶專屬祝福語並累積 +10 好運值，提升下一次抽出 SSR 大獎的機率！',
+    base_weight: 500,
+    is_grand_prize: 0,
+    is_unlimited: 1,
+    total_stock: 0,
+    codePrefix: null
+  }
+];
+
+async function upsertPrizesWithCodes(db, prizes) {
+  for (const p of prizes) {
+    await db.run(
+      `INSERT OR REPLACE INTO prizes (id, event_id, tier, name, description, base_weight, is_grand_prize, is_unlimited, total_stock)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [p.id, p.event_id, p.tier, p.name, p.description, p.base_weight, p.is_grand_prize, p.is_unlimited, p.total_stock]
+    );
+
+    if (!p.is_unlimited && p.total_stock > 0 && p.codePrefix) {
+      const existing = await db.first(`SELECT COUNT(*) AS cnt FROM prize_codes WHERE prize_id = ?`, [p.id]);
+      if (!existing || Number(existing.cnt) === 0) {
+        for (let i = 1; i <= p.total_stock; i++) {
+          const suffix = String(i).padStart(4, '0');
+          await db.run(
+            `INSERT INTO prize_codes (prize_id, code, status) VALUES (?, ?, 'AVAILABLE')`,
+            [p.id, `${p.codePrefix}-${suffix}`]
+          );
+        }
+      }
+    }
+  }
+}
+
+async function applyDataMigrations(db, now) {
+  const migId = '20261216_update_xmas26_prizes';
+  const applied = await db.first(`SELECT 1 AS ok FROM schema_migrations WHERE id = ?`, [migId]);
+  if (!applied) {
+    const legacyIds = ['xmas26_ssr_nitro', 'xmas26_sr_steam', 'xmas26_r_coffee'];
+    for (const oldId of legacyIds) {
+      await db.run(`DELETE FROM prize_codes WHERE prize_id = ? AND status = 'AVAILABLE'`, [oldId]);
+      await db.run(`DELETE FROM prizes WHERE id = ?`, [oldId]);
+    }
+    await upsertPrizesWithCodes(db, XMAS_2026_PRIZES);
+    await db.run(`INSERT OR IGNORE INTO schema_migrations (id, applied_at) VALUES (?, ?)`, [migId, now]);
+  }
+}
+
 export async function ensureInitialized(db) {
   for (const stmt of SCHEMA_STATEMENTS) {
     await db.exec(stmt);
   }
 
+  const now = Math.floor(Date.now() / 1000);
   const row = await db.first('SELECT COUNT(*) AS cnt FROM events');
   if (row && Number(row.cnt) > 0) {
+    await applyDataMigrations(db, now);
     return;
   }
 
-  const now = Math.floor(Date.now() / 1000);
   // 2026-12-26 20:00:00+08:00 (dispatch_at) and 5 min earlier (dispatch_lock_at)
   const xmasDispatchAt = 1798286400;
   const xmasLockAt = xmasDispatchAt - 300;
@@ -111,56 +216,7 @@ export async function ensureInitialized(db) {
     ['nye_2027', '2027 跨年夜', 'festival', 'nye_beige', 'LOCKED', 1, nyeLockAt, nyeDispatchAt, 2]
   );
 
-  const seedPrizes = [
-    // 2026 Christmas prizes
-    {
-      id: 'xmas26_ssr_nitro',
-      event_id: 'xmas_2026',
-      tier: 'SSR',
-      name: 'Discord Nitro 年度尊榮序號',
-      description: '全年高畫質直播、專屬動態頭像與伺服器加成，限量聖誕壓軸大獎。',
-      base_weight: 50,
-      is_grand_prize: 1,
-      is_unlimited: 0,
-      total_stock: 3,
-      codePrefix: 'NITRO-XMAS26'
-    },
-    {
-      id: 'xmas26_sr_steam',
-      event_id: 'xmas_2026',
-      tier: 'SR',
-      name: 'Steam 禮物卡 NT$500 序號',
-      description: '聖誕冬季特賣必備禮物卡，可自由兌換任何遊戲與 DLC。',
-      base_weight: 150,
-      is_grand_prize: 0,
-      is_unlimited: 0,
-      total_stock: 8,
-      codePrefix: 'STEAM500-XMAS26'
-    },
-    {
-      id: 'xmas26_r_coffee',
-      event_id: 'xmas_2026',
-      tier: 'R',
-      name: '超商暖心熱可可／拿鐵電子券',
-      description: '寒冬深夜蹲點抽卡必備暖手飲品電子兌換序號。',
-      base_weight: 300,
-      is_grand_prize: 0,
-      is_unlimited: 0,
-      total_stock: 20,
-      codePrefix: 'COCOA-XMAS26'
-    },
-    {
-      id: 'xmas26_n_fortune',
-      event_id: 'xmas_2026',
-      tier: 'N',
-      name: '2026 聖誕暖心幸運祝福籤',
-      description: '附贈節慶專屬祝福語並累積 +10 好運值，提升下一次抽出 SSR 大獎的機率！',
-      base_weight: 500,
-      is_grand_prize: 0,
-      is_unlimited: 1,
-      total_stock: 0,
-      codePrefix: null
-    },
+  const nyePreviewPrizes = [
     // 2027 NYE preview prizes
     {
       id: 'nye27_ssr_bundle',
@@ -212,23 +268,11 @@ export async function ensureInitialized(db) {
     }
   ];
 
-  for (const p of seedPrizes) {
-    await db.run(
-      `INSERT OR IGNORE INTO prizes (id, event_id, tier, name, description, base_weight, is_grand_prize, is_unlimited, total_stock)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [p.id, p.event_id, p.tier, p.name, p.description, p.base_weight, p.is_grand_prize, p.is_unlimited, p.total_stock]
-    );
-
-    if (!p.is_unlimited && p.total_stock > 0 && p.codePrefix) {
-      for (let i = 1; i <= p.total_stock; i++) {
-        const suffix = String(i).padStart(4, '0');
-        await db.run(
-          `INSERT INTO prize_codes (prize_id, code, status) VALUES (?, ?, 'AVAILABLE')`,
-          [p.id, `${p.codePrefix}-${suffix}`]
-        );
-      }
-    }
-  }
+  await upsertPrizesWithCodes(db, [...XMAS_2026_PRIZES, ...nyePreviewPrizes]);
+  await db.run(
+    `INSERT OR IGNORE INTO schema_migrations (id, applied_at) VALUES (?, ?)`,
+    ['20261216_update_xmas26_prizes', now]
+  );
 
   // Seed 16-character ticket redemption codes (xxxx-xxxx-xxxx-xxxx)
   const seedCodes = [
