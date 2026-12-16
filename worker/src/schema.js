@@ -87,40 +87,52 @@ export const SCHEMA_STATEMENTS = [
 
 const XMAS_2026_PRIZES = [
   {
-    id: 'xmas26_ssr_nitro_3m',
+    id: 'xmas26_ssr_toshiba_microwave',
     event_id: 'xmas_2026',
     tier: 'SSR',
-    name: '3 個月份的 Nitro（US$28.49）',
-    description: 'Discord Nitro 3 個月尊榮方案（價值 US$28.49），高畫質直播與專屬動態頭像，限量 1 組。',
+    name: 'TOSHIBA 20L 微電腦微波爐 MW3-EM20P(WH)（3,190 元）',
+    description: '東芝 20L 美型微電腦微波爐（價值 NT$3,190），實體壓軸頭獎，憑中獎通知信核對寄送，限量 1 台。',
+    base_weight: 10,
+    is_grand_prize: 1,
+    is_unlimited: 0,
+    total_stock: 1,
+    codePrefix: 'TOSHIBA-MW-XMAS26'
+  },
+  {
+    id: 'xmas26_ssr_cookware_set',
+    event_id: 'xmas_2026',
+    tier: 'SSR',
+    name: '鴻運當頭鍋具五件組（1,180 元）',
+    description: '節慶料理好幫手・鴻運當頭鍋具五件組（價值 NT$1,180），實體大獎憑中獎通知信領取，限量 1 組。',
     base_weight: 20,
     is_grand_prize: 1,
     is_unlimited: 0,
     total_stock: 1,
-    codePrefix: 'NITRO3M-XMAS26'
+    codePrefix: 'COOKWARE5-XMAS26'
   },
   {
     id: 'xmas26_ssr_nitro_basic_1y',
     event_id: 'xmas_2026',
     tier: 'SSR',
-    name: '1 年份的 Nitro Basic（US$29.99）',
-    description: 'Discord Nitro Basic 1 年份方案（價值 US$29.99），全年隨心使用自訂表情與檔案上傳，限量 2 組。',
-    base_weight: 30,
+    name: '1 年份的 Nitro Basic（999 元）',
+    description: 'Discord Nitro Basic 1 年份方案（價值 NT$999），全年暢享自訂表情與檔案上傳，限量 1 組。',
+    base_weight: 20,
     is_grand_prize: 1,
     is_unlimited: 0,
-    total_stock: 2,
+    total_stock: 1,
     codePrefix: 'NITROBASIC1Y-XMAS26'
   },
   {
-    id: 'xmas26_sr_steam_300',
+    id: 'xmas26_sr_point_card_300',
     event_id: 'xmas_2026',
     tier: 'SR',
-    name: 'Steam 禮物卡 300 元',
-    description: 'Steam 平台 NT$300 禮物卡序號，聖誕冬季特賣必備，限量 5 組。',
+    name: '點數卡自選 300 元',
+    description: '可自選常見平台 NT$300 點數卡（如 Steam / MyCard 等），中獎後依信件聯繫領取，限量 5 組。',
     base_weight: 100,
     is_grand_prize: 0,
     is_unlimited: 0,
     total_stock: 5,
-    codePrefix: 'STEAM300-XMAS26'
+    codePrefix: 'POINT300-XMAS26'
   },
   {
     id: 'xmas26_r_711_50',
@@ -172,16 +184,25 @@ async function upsertPrizesWithCodes(db, prizes) {
 }
 
 async function applyDataMigrations(db, now) {
-  const migId = '20261216_update_xmas26_prizes';
-  const applied = await db.first(`SELECT 1 AS ok FROM schema_migrations WHERE id = ?`, [migId]);
+  const migV2 = '20261216_update_xmas26_prizes_v2';
+  const applied = await db.first(`SELECT 1 AS ok FROM schema_migrations WHERE id = ?`, [migV2]);
   if (!applied) {
-    const legacyIds = ['xmas26_ssr_nitro', 'xmas26_sr_steam', 'xmas26_r_coffee'];
+    const legacyIds = [
+      'xmas26_ssr_nitro',
+      'xmas26_sr_steam',
+      'xmas26_r_coffee',
+      'xmas26_ssr_nitro_3m',
+      'xmas26_sr_steam_300'
+    ];
     for (const oldId of legacyIds) {
       await db.run(`DELETE FROM prize_codes WHERE prize_id = ? AND status = 'AVAILABLE'`, [oldId]);
       await db.run(`DELETE FROM prizes WHERE id = ?`, [oldId]);
     }
+    // Reset unused AVAILABLE codes for xmas26_ssr_nitro_basic_1y so stock adjusts cleanly from 2 -> 1
+    await db.run(`DELETE FROM prize_codes WHERE prize_id = 'xmas26_ssr_nitro_basic_1y' AND status = 'AVAILABLE'`);
+
     await upsertPrizesWithCodes(db, XMAS_2026_PRIZES);
-    await db.run(`INSERT OR IGNORE INTO schema_migrations (id, applied_at) VALUES (?, ?)`, [migId, now]);
+    await db.run(`INSERT OR IGNORE INTO schema_migrations (id, applied_at) VALUES (?, ?)`, [migV2, now]);
   }
 }
 
@@ -271,7 +292,7 @@ export async function ensureInitialized(db) {
   await upsertPrizesWithCodes(db, [...XMAS_2026_PRIZES, ...nyePreviewPrizes]);
   await db.run(
     `INSERT OR IGNORE INTO schema_migrations (id, applied_at) VALUES (?, ?)`,
-    ['20261216_update_xmas26_prizes', now]
+    ['20261216_update_xmas26_prizes_v2', now]
   );
 
   // Seed 16-character ticket redemption codes (xxxx-xxxx-xxxx-xxxx)

@@ -65,11 +65,12 @@ test('end-to-end gacha platform workflow: init, lazy auth, anti-smurf, redeem, d
   // 2. Public pool browsing without auth
   const poolRes = await api(db, env, 'GET', '/api/events/xmas_2026/pool');
   assert.equal(poolRes.status, 200);
-  assert.equal(poolRes.json.prizes.length, 5);
+  assert.equal(poolRes.json.prizes.length, 6);
   const stockById = Object.fromEntries(poolRes.json.prizes.map((p) => [p.id, p.remaining_stock]));
-  assert.equal(stockById.xmas26_ssr_nitro_3m, 1);
-  assert.equal(stockById.xmas26_ssr_nitro_basic_1y, 2);
-  assert.equal(stockById.xmas26_sr_steam_300, 5);
+  assert.equal(stockById.xmas26_ssr_toshiba_microwave, 1);
+  assert.equal(stockById.xmas26_ssr_cookware_set, 1);
+  assert.equal(stockById.xmas26_ssr_nitro_basic_1y, 1);
+  assert.equal(stockById.xmas26_sr_point_card_300, 5);
   assert.equal(stockById.xmas26_r_711_50, 40);
   assert.equal(stockById.xmas26_n_fortune, null);
   const sumProb = poolRes.json.prizes.reduce((s, p) => s + p.effective_probability, 0);
@@ -213,11 +214,11 @@ test('end-to-end gacha platform workflow: init, lazy auth, anti-smurf, redeem, d
   // 11. Verify cooldown email dispatcher skips gracefully without RESEND_API_KEY
   await db.run(`UPDATE events SET dispatch_at = ? WHERE id = 'xmas_2026'`, [now - 10]);
   // Ensure at least one PENDING_SEND draw exists for dispatch test
-  const codeRow = await db.first(`SELECT id FROM prize_codes WHERE prize_id = 'xmas26_sr_steam_300' AND status = 'AVAILABLE' LIMIT 1`);
+  const codeRow = await db.first(`SELECT id FROM prize_codes WHERE prize_id = 'xmas26_sr_point_card_300' AND status = 'AVAILABLE' LIMIT 1`);
   await db.run(`UPDATE prize_codes SET status = 'RESERVED', winner_user_id = ? WHERE id = ?`, [reg1.json.user.id, codeRow.id]);
   await db.run(
     `INSERT INTO draws (id, user_id, event_id, prize_id, prize_code_id, email_status, created_at)
-     VALUES (?, ?, 'xmas_2026', 'xmas26_sr_steam_300', ?, 'PENDING_SEND', ?)`,
+     VALUES (?, ?, 'xmas_2026', 'xmas26_sr_point_card_300', ?, 'PENDING_SEND', ?)`,
     ['test-pending-draw', reg1.json.user.id, codeRow.id, now - 100]
   );
 
@@ -254,8 +255,8 @@ test('dynamic probability redistribution and atomic zero-oversell when limited p
   const { db, env } = createTestEnv();
   await ensureInitialized(db);
 
-  // xmas26_ssr_nitro_3m already has exactly 1 code; boost its weight to force selection
-  await db.run(`UPDATE prizes SET base_weight = 100000 WHERE id = 'xmas26_ssr_nitro_3m'`);
+  // xmas26_ssr_toshiba_microwave has stock=1; boost its weight to force selection
+  await db.run(`UPDATE prizes SET base_weight = 100000 WHERE id = 'xmas26_ssr_toshiba_microwave'`);
 
   const reg = await api(db, env, 'POST', '/api/auth/register', {
     body: { dc_id: 'lucky_tester', email: 'lucky@example.com', password: 'Password123!' }
@@ -265,18 +266,18 @@ test('dynamic probability redistribution and atomic zero-oversell when limited p
   // Give user 5 tickets
   await db.run(`UPDATE user_pool_states SET tickets = 5 WHERE user_id = ?`, [reg.json.user.id]);
 
-  // Draw 4 times: Nitro 3-month (stock=1) must be awarded at most ONCE, and then its effective_probability becomes 0%
+  // Draw 4 times: Microwave (stock=1) must be awarded at most ONCE, and then its effective_probability becomes 0%
   let ssrCount = 0;
   for (let i = 0; i < 4; i++) {
     const res = await api(db, env, 'POST', '/api/events/xmas_2026/draw', { token });
     assert.equal(res.status, 200);
-    if (res.json.draw.prize_id === 'xmas26_ssr_nitro_3m') ssrCount++;
+    if (res.json.draw.prize_id === 'xmas26_ssr_toshiba_microwave') ssrCount++;
   }
 
   assert.equal(ssrCount, 1, 'Limited prize with stock=1 must never oversell');
 
   const poolAfter = await api(db, env, 'GET', '/api/events/xmas_2026/pool');
-  const ssr = poolAfter.json.prizes.find((p) => p.id === 'xmas26_ssr_nitro_3m');
+  const ssr = poolAfter.json.prizes.find((p) => p.id === 'xmas26_ssr_toshiba_microwave');
   assert.equal(ssr.in_stock, false);
   assert.equal(ssr.stock_status, 'SOLD_OUT');
   assert.equal(ssr.effective_probability, 0);
