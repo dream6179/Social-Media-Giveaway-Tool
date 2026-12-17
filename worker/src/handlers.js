@@ -100,13 +100,16 @@ async function buildUserProfilePayload(db, user, now, supportEmail) {
        p.tier,
        p.name AS prize_name,
        p.description AS prize_description,
+       p.is_grand_prize,
        p.is_unlimited,
        d.email_status,
        d.sent_at,
-       d.created_at
+       d.created_at,
+       pc.code AS prize_code
      FROM draws d
      JOIN events e ON e.id = d.event_id
      JOIN prizes p ON p.id = d.prize_id
+     LEFT JOIN prize_codes pc ON pc.id = d.prize_code_id
      WHERE d.user_id = ?
      ORDER BY d.created_at DESC
      LIMIT 100`,
@@ -131,8 +134,10 @@ async function buildUserProfilePayload(db, user, now, supportEmail) {
       tier: d.tier,
       prize_name: d.prize_name,
       prize_description: d.prize_description || '',
+      is_grand_prize: Number(d.is_grand_prize) === 1,
       is_unlimited: Number(d.is_unlimited) === 1,
       email_status: d.email_status,
+      prize_code: d.email_status === 'SENT' ? (d.prize_code || null) : null,
       sent_at: d.sent_at ? Number(d.sent_at) : null,
       created_at: Number(d.created_at)
     })),
@@ -384,6 +389,118 @@ export async function handleApiRequest(request, env, db) {
     const updatedUser = await db.first(`SELECT * FROM users WHERE id = ?`, [user.id]);
     const profile = await buildUserProfilePayload(db, updatedUser, now, supportEmail);
     return jsonResponse({ message: '收件信箱已成功更新！', ...profile }, 200);
+  }
+
+  // 7b. PATCH /api/me/profile — update Discord ID, Email, and/or Password (requires current_password)
+  if (method === 'PATCH' && path === '/api/me/profile') {
+    const user = await authenticateRequest(request, env, db);
+    if (!user) return jsonResponse({ error: '請先登入帳號' }, 401);
+
+    const body = await readJsonBody(request);
+    if (!body) return jsonResponse({ error: '請提供正確的 JSON 格式' }, 400);
+
+    const hasDcId = body.dc_id !== undefined && String(body.dc_id).trim() !== '';
+    const hasEmail = body.email !== undefined && String(body.email).trim() !== '';
+    const hasNewPassword = body.new_password !== undefined && String(body.new_password) !== '';
+    const currentPassword = String(body.current_password ?? body.password ?? '');
+
+    if (!hasDcId && !hasEmail && !hasNewPassword) {
+      return jsonResponse({ error: '請至少填寫一項要變更的欄位（Discord ID、信箱或新密碼）' }, 400);
+    }
+
+    // During dispatch lock window, block profile edits to prevent recipient mismatches
+    const lockInfo = await getUserDispatchLockInfo(db, user.id, now, supportEmail);
+    if (lockInfo.locked) {
+      return jsonResponse(
+        {
+          error: lockInfo.message,
+          code: 'DISPATCH_LOCKED',
+          locked_events: lockInfo.events
+        },
+        423
+      );
+    }
+
+    if (!currentPassword) {
+      return jsonResponse({ error: '變更個人資料須先輸入目前密碼進行驗證' }, 400);
+    }
+
+    const validPwd = await verifyPassword(currentPassword, user.password_hash, user.password_salt);
+    if (!validPwd) {
+      return jsonResponse({ error: '目前密碼驗證失敗，請重新輸入' }, 401);
+    }
+
+    let nextDcId = user.dc_id;
+    let nextEmail = user.email;
+    let nextNormEmail = user.normalized_email;
+    let nextPwdHash = user.password_hash;
+    let nextPwdSalt = user.password_salt;
+    const changedLabels = [];
+
+    if (hasDcId) {
+      const candidateDc = String(body.dc_id).trim();
+      if (!isValidDiscordId(candidateDc)) {
+        return jsonResponse({ error: '請輸入有效的 Discord ID（2 至 64 字元，不可含空白）' }, 400);
+      }
+      const dupDc = await db.first(
+        `SELECT id FROM users WHERE LOWER(dc_id) = LOWER(?) AND id != ?`,
+        [candidateDc, user.id]
+      );
+      if (dupDc) {
+        return jsonResponse({ error: '此 Discord ID 已被其他帳號使用' }, 409);
+      }
+      nextDcId = candidateDc;
+      changedLabels.push('Discord ID');
+    }
+
+    if (hasEmail) {
+      const candidateEmail = String(body.email).trim().toLowerCase();
+      if (!isValidEmail(candidateEmail)) {
+        return jsonResponse({ error: '請輸入有效的新收件信箱' }, 400);
+      }
+      const candidateNorm = normalizeEmail(candidateEmail);
+      const conflict = await db.first(
+        `SELECT id FROM users WHERE (email = ? OR normalized_email = ?) AND id != ?`,
+        [candidateEmail, candidateNorm, user.id]
+      );
+      if (conflict) {
+        return jsonResponse({ error: '此信箱（或其 Gmail 別名）已被其他帳號綁定' }, 409);
+      }
+      nextEmail = candidateEmail;
+      nextNormEmail = candidateNorm;
+      changedLabels.push('收件信箱');
+    }
+
+    if (hasNewPassword) {
+      const candidatePwd = String(body.new_password);
+      if (candidatePwd.length < 6 || candidatePwd.length > 128) {
+        return jsonResponse({ error: '新密碼長度須介於 6 至 128 字元之間' }, 400);
+      }
+      const hashed = await hashPassword(candidatePwd);
+      nextPwdHash = hashed.hash;
+      nextPwdSalt = hashed.salt;
+      changedLabels.push('登入密碼');
+    }
+
+    await db.run(
+      `UPDATE users
+       SET dc_id = ?, email = ?, normalized_email = ?, password_hash = ?, password_salt = ?, updated_at = ?
+       WHERE id = ?`,
+      [nextDcId, nextEmail, nextNormEmail, nextPwdHash, nextPwdSalt, now, user.id]
+    );
+
+    const updatedUser = await db.first(`SELECT * FROM users WHERE id = ?`, [user.id]);
+    const token = await signJwt({ sub: updatedUser.id, dc_id: updatedUser.dc_id }, getJwtSecret(env));
+    const profile = await buildUserProfilePayload(db, updatedUser, now, supportEmail);
+
+    return jsonResponse(
+      {
+        message: `已成功更新：${changedLabels.join('、')}！`,
+        token,
+        ...profile
+      },
+      200
+    );
   }
 
   // 8. POST /api/events/:eventId/draw

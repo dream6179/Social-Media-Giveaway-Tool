@@ -286,3 +286,54 @@ test('dynamic probability redistribution and atomic zero-oversell when limited p
   assert.ok(Math.abs(remainingSum - 100) < 0.1, `Remaining prizes should redistribute to 100%, got ${remainingSum}`);
 });
 
+test('PATCH /api/me/profile supports updating Discord ID, email, and password with verification', async () => {
+  const { db, env } = createTestEnv();
+  await ensureInitialized(db);
+
+  const reg1 = await api(db, env, 'POST', '/api/auth/register', {
+    body: { dc_id: 'origin_dc', email: 'origin@example.com', password: 'OldPassword1!' }
+  });
+  assert.equal(reg1.status, 201);
+  let token = reg1.json.token;
+
+  const reg2 = await api(db, env, 'POST', '/api/auth/register', {
+    body: { dc_id: 'taken_dc', email: 'taken@example.com', password: 'Password2!' }
+  });
+  assert.equal(reg2.status, 201);
+
+  // Reject duplicate Discord ID
+  const dupDc = await api(db, env, 'PATCH', '/api/me/profile', {
+    token,
+    body: { dc_id: 'taken_dc', current_password: 'OldPassword1!' }
+  });
+  assert.equal(dupDc.status, 409);
+
+  // Update Discord ID + Email + Password in profile endpoint
+  const upd = await api(db, env, 'PATCH', '/api/me/profile', {
+    token,
+    body: {
+      dc_id: 'renamed_dc',
+      email: 'renamed.mail@example.com',
+      new_password: 'NewPassword2!',
+      current_password: 'OldPassword1!'
+    }
+  });
+  assert.equal(upd.status, 200);
+  assert.equal(upd.json.user.dc_id, 'renamed_dc');
+  assert.equal(upd.json.user.masked_email, 'ren***@example.com');
+  assert.ok(upd.json.token);
+
+  // Old password should no longer work
+  const oldLogin = await api(db, env, 'POST', '/api/auth/login', {
+    body: { identifier: 'renamed_dc', password: 'OldPassword1!' }
+  });
+  assert.equal(oldLogin.status, 401);
+
+  // New Discord ID + New password works
+  const newLogin = await api(db, env, 'POST', '/api/auth/login', {
+    body: { identifier: 'renamed_dc', password: 'NewPassword2!' }
+  });
+  assert.equal(newLogin.status, 200);
+});
+
+

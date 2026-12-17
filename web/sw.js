@@ -1,5 +1,5 @@
 // Network-First Service Worker for Cloudflare Pages PWA
-const CACHE_NAME = 'festive-gacha-v1';
+const CACHE_NAME = 'festive-gacha-v2';
 const PRECACHE_URLS = [
   '/',
   '/index.html',

@@ -2,8 +2,11 @@
 // - Server time sync (/api/time + /api/init)
 // - Dynamic festival theming (christmas_beige / nye_beige)
 // - Lazy Auth (guest browsing, prompt on Draw / Redeem / My Prizes / Profile)
-// - 3D card flip draw animation + confetti + iOS-safe gesture-unlocked Web Audio
-// - Profile dispatch-lock enforcement & Discord-safe share fallback
+// - Password visibility toggle on all password inputs
+// - Profile editor supporting changing Discord ID, Email, and Password
+// - Explicit-close modals (never accidentally close on backdrop click)
+// - PWA install trigger inside Settings
+// - Winning history detail viewer modal
 
 import { api, getAuthToken, setAuthToken, getSyncedNowSec } from './api.js';
 import { audioEngine } from './audio.js';
@@ -19,12 +22,25 @@ const state = {
   draws: [],
   profileLocked: false,
   profileLockMessage: null,
+  profileTab: 'id',
   activeTab: 'pool',
   isDrawing: false,
-  pendingAction: null
+  pendingAction: null,
+  deferredInstallPrompt: null,
+  pwaInstalled: false
 };
 
 const $ = (id) => document.getElementById(id);
+
+const EYE_OPEN_SVG = `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>`;
+const EYE_OFF_SVG = `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>`;
+
+const DISPATCH_STATUS_MAP = {
+  PENDING_SEND: { cls: 'dispatch-pending', label: '等待冷卻期發信' },
+  SENT: { cls: 'dispatch-sent', label: '已寄出至信箱' },
+  FAILED: { cls: 'dispatch-failed', label: '發信異常' },
+  NONE: { cls: 'dispatch-none', label: '數位祝福籤' }
+};
 
 // ==================== Utilities ====================
 function escapeHtml(str) {
@@ -81,6 +97,23 @@ function formatCodeInput(raw) {
   return parts.join('-');
 }
 
+async function copyPlainText(text) {
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    await navigator.clipboard.writeText(text);
+    return true;
+  }
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.style.position = 'fixed';
+  ta.style.opacity = '0';
+  document.body.appendChild(ta);
+  ta.focus();
+  ta.select();
+  const ok = document.execCommand('copy');
+  ta.remove();
+  return ok;
+}
+
 function launchConfetti(tier) {
   const layer = $('confetti-layer');
   const count = tier === 'SSR' ? 46 : tier === 'SR' ? 28 : 16;
@@ -98,17 +131,49 @@ function launchConfetti(tier) {
   }
 }
 
+// ==================== Password Visibility Toggle ====================
+function initPasswordToggles() {
+  document.querySelectorAll('.btn-toggle-pw').forEach((btn) => {
+    btn.innerHTML = EYE_OPEN_SVG;
+    btn.setAttribute('aria-label', '顯示密碼');
+    btn.setAttribute('aria-pressed', 'false');
+
+    btn.addEventListener('click', () => {
+      const targetId = btn.getAttribute('data-toggle-password');
+      const input = $(targetId);
+      if (!input) return;
+      const reveal = input.type === 'password';
+      input.type = reveal ? 'text' : 'password';
+      btn.innerHTML = reveal ? EYE_OFF_SVG : EYE_OPEN_SVG;
+      btn.setAttribute('aria-label', reveal ? '隱藏密碼' : '顯示密碼');
+      btn.setAttribute('aria-pressed', String(reveal));
+      audioEngine.playSfx('click');
+    });
+  });
+}
+
+function resetPasswordFieldsIn(containerEl) {
+  if (!containerEl) return;
+  containerEl.querySelectorAll('.btn-toggle-pw').forEach((btn) => {
+    const targetId = btn.getAttribute('data-toggle-password');
+    const input = $(targetId);
+    if (input) input.type = 'password';
+    btn.innerHTML = EYE_OPEN_SVG;
+    btn.setAttribute('aria-label', '顯示密碼');
+    btn.setAttribute('aria-pressed', 'false');
+  });
+}
+
 // ==================== Modal Helpers ====================
 function openModal(id) {
   $(id)?.classList.remove('hidden');
 }
 
 function closeModal(id) {
-  $(id)?.classList.add('hidden');
-}
-
-function closeAllModals() {
-  document.querySelectorAll('.modal-backdrop').forEach((m) => m.classList.add('hidden'));
+  const modal = $(id);
+  if (!modal) return;
+  resetPasswordFieldsIn(modal);
+  modal.classList.add('hidden');
 }
 
 function requireAuth(pendingAction) {
@@ -129,6 +194,144 @@ function switchAuthMode(mode) {
   $('form-register').classList.toggle('hidden', isLogin);
   $('login-error').classList.add('hidden');
   $('register-error').classList.add('hidden');
+}
+
+function switchProfileTab(tab) {
+  state.profileTab = tab;
+  const tabs = [
+    { key: 'id', btn: 'profile-tab-id', form: 'form-profile-id', fb: 'profile-id-feedback' },
+    { key: 'email', btn: 'profile-tab-email', form: 'form-profile-email', fb: 'profile-feedback' },
+    { key: 'password', btn: 'profile-tab-password', form: 'form-profile-password', fb: 'profile-pwd-feedback' }
+  ];
+  for (const t of tabs) {
+    const active = t.key === tab;
+    $(t.btn).classList.toggle('active', active);
+    $(t.btn).setAttribute('aria-selected', String(active));
+    $(t.form).classList.toggle('hidden', !active);
+    $(t.fb).classList.add('hidden');
+  }
+}
+
+// ==================== PWA Install Logic ====================
+function detectStandaloneMode() {
+  return (
+    window.matchMedia('(display-mode: standalone)').matches ||
+    window.navigator.standalone === true
+  );
+}
+
+function renderPwaInstallState() {
+  const btn = $('btn-pwa-install');
+  const label = $('pwa-install-label');
+  const hint = $('pwa-install-hint');
+  if (!btn || !label || !hint) return;
+
+  if (state.pwaInstalled || detectStandaloneMode()) {
+    btn.disabled = true;
+    label.textContent = '已安裝為應用程式';
+    hint.textContent = '你目前已經透過 PWA 應用程式模式開啟，享有最佳流暢體驗。';
+    hint.classList.remove('hidden');
+    return;
+  }
+
+  btn.disabled = false;
+  if (state.deferredInstallPrompt) {
+    label.textContent = '立即安裝應用程式（PWA）';
+    hint.classList.add('hidden');
+  } else {
+    label.textContent = '安裝至桌面／主畫面';
+  }
+}
+
+async function handlePwaInstallClick() {
+  audioEngine.playSfx('click');
+  const hint = $('pwa-install-hint');
+
+  if (state.pwaInstalled || detectStandaloneMode()) {
+    showToast('已安裝為應用程式', 'success');
+    return;
+  }
+
+  if (state.deferredInstallPrompt) {
+    try {
+      state.deferredInstallPrompt.prompt();
+      const choice = await state.deferredInstallPrompt.userChoice;
+      state.deferredInstallPrompt = null;
+      if (choice && choice.outcome === 'accepted') {
+        state.pwaInstalled = true;
+        showToast('應用程式安裝已啟動！', 'success');
+      } else {
+        showToast('已取消安裝，隨時可在設定中再次安裝');
+      }
+    } catch {
+      showToast('無法觸發自動安裝，請參考下方手動步驟');
+    }
+    renderPwaInstallState();
+    return;
+  }
+
+  // Fallback guidance for iOS Safari, Firefox, or Discord In-App Browser
+  const ua = navigator.userAgent || '';
+  const isIos = /iPhone|iPad|iPod/i.test(ua);
+  const isDiscord = /Discord/i.test(ua);
+
+  if (isDiscord) {
+    hint.textContent = '偵測到 Discord 內建瀏覽器：請點擊右上角選單選擇「在系統瀏覽器中開啟」，再於 Safari 或 Chrome 進行 PWA 安裝。';
+  } else if (isIos) {
+    hint.textContent = 'iOS Safari 安裝步驟：點擊瀏覽器下方「分享」圖示（方框朝上箭頭）→ 往下滑點選「加入主畫面」→ 按右上角「新增」即可完成！';
+  } else {
+    hint.textContent = '若瀏覽器尚未跳出安裝提示，請點選瀏覽器網址列右側的「安裝」圖示，或開啟瀏覽器選單選擇「安裝應用程式／加到主畫面」。';
+  }
+  hint.classList.remove('hidden');
+}
+
+// ==================== Winning Detail Modal ====================
+function openDrawDetailModal(drawId) {
+  const draw = state.draws.find((d) => d.id === drawId);
+  if (!draw) return;
+
+  const st = DISPATCH_STATUS_MAP[draw.email_status] || DISPATCH_STATUS_MAP.PENDING_SEND;
+  const tierEl = $('detail-tier-badge');
+  tierEl.className = `tier-badge tier-${escapeHtml(draw.tier)}`;
+  tierEl.textContent = draw.tier;
+
+  const pillEl = $('detail-dispatch-pill');
+  pillEl.className = `dispatch-pill ${st.cls}`;
+  pillEl.textContent = st.label;
+
+  $('detail-prize-name').textContent = draw.prize_name;
+  $('detail-prize-desc').textContent = draw.prize_description || '節慶專屬獎勵項目。';
+  $('detail-event-name').textContent = draw.event_name || '-';
+  $('detail-created-at').textContent = formatDateTime(draw.created_at);
+  $('detail-draw-id').textContent = draw.id;
+
+  const sentRow = $('detail-sent-row');
+  if (draw.sent_at) {
+    sentRow.classList.remove('hidden');
+    $('detail-sent-at').textContent = formatDateTime(draw.sent_at);
+  } else {
+    sentRow.classList.add('hidden');
+  }
+
+  const codeBox = $('detail-code-box');
+  const noteEl = $('detail-delivery-note');
+
+  if (draw.email_status === 'SENT' && draw.prize_code) {
+    codeBox.classList.remove('hidden');
+    $('detail-code-value').textContent = draw.prize_code;
+    noteEl.textContent = `此獎勵已寄送至你的綁定信箱（${state.user?.masked_email || ''}）。若為實體獎品或自選點數卡，請依中獎信件內容回覆寄送／選擇資訊。`;
+  } else if (draw.email_status === 'PENDING_SEND') {
+    codeBox.classList.add('hidden');
+    noteEl.textContent = `已為你原子鎖定 1 份限量庫存！專屬序號／領獎通知將於冷卻期統一寄送至你的綁定信箱（${state.user?.masked_email || ''}），寄出後亦可於此處直接檢視。`;
+  } else if (draw.email_status === 'FAILED') {
+    codeBox.classList.add('hidden');
+    noteEl.textContent = `派信時發生異常，請保留上方紀錄編號並聯繫 ${state.supportEmail} 由管理員協助補發。`;
+  } else {
+    codeBox.classList.add('hidden');
+    noteEl.textContent = '此項目為節慶數位祝福籤，已於抽中當下為你累積 +10 好運值，提升後續抽出 SSR 大獎的機率！';
+  }
+
+  openModal('modal-draw-detail');
 }
 
 // ==================== Rendering ====================
@@ -181,7 +384,6 @@ function renderThemeAndHero() {
     $('event-subtitle').textContent = '感謝所有社群夥伴熱情參與，敬請期待下一場節日活動';
   }
 
-  // Stage visibility
   $('stage-open').classList.toggle('hidden', ev.status !== 'OPEN');
   $('stage-locked').classList.toggle('hidden', ev.status !== 'LOCKED');
   $('stage-cooldown').classList.toggle('hidden', ev.status !== 'COOLDOWN' && ev.status !== 'ENDED');
@@ -260,13 +462,30 @@ function renderUserMetricsAndLock() {
   profileBtn.title = locked ? lockMsg : '個人資料編輯';
   $('profile-btn-label').textContent = state.user ? (locked ? '資料鎖定' : '個人資料') : '個人資料';
 
-  // Profile modal lock controls
+  // Profile modal lock controls across all 3 forms (ID, Email, Password)
   $('profile-lock-notice').classList.toggle('hidden', !locked);
   $('profile-lock-text').textContent = lockMsg;
-  $('profile-new-email').disabled = locked;
-  $('profile-confirm-password').disabled = locked;
+
+  const lockableInputs = [
+    'profile-new-dc-id',
+    'profile-id-password',
+    'profile-new-email',
+    'profile-confirm-password',
+    'profile-pwd-current',
+    'profile-pwd-new',
+    'profile-pwd-confirm'
+  ];
+  for (const id of lockableInputs) {
+    const el = $(id);
+    if (el) el.disabled = locked;
+  }
+
+  $('btn-profile-id-save').disabled = locked;
+  $('btn-profile-id-save').textContent = locked ? '派信作業中暫停修改' : '儲存新 Discord ID';
   $('btn-profile-save').disabled = locked;
   $('btn-profile-save').textContent = locked ? '派信作業中暫停修改' : '儲存新信箱';
+  $('btn-profile-pwd-save').disabled = locked;
+  $('btn-profile-pwd-save').textContent = locked ? '派信作業中暫停修改' : '更新登入密碼';
 
   if (state.user) {
     $('profile-dc-id').textContent = state.user.dc_id;
@@ -380,16 +599,9 @@ function renderHistory() {
     return;
   }
 
-  const statusMap = {
-    PENDING_SEND: { cls: 'dispatch-pending', label: '等待冷卻期發信' },
-    SENT: { cls: 'dispatch-sent', label: '已寄出至信箱' },
-    FAILED: { cls: 'dispatch-failed', label: '發信異常' },
-    NONE: { cls: 'dispatch-none', label: '數位祝福籤' }
-  };
-
   list.innerHTML = state.draws
     .map((d) => {
-      const st = statusMap[d.email_status] || statusMap.PENDING_SEND;
+      const st = DISPATCH_STATUS_MAP[d.email_status] || DISPATCH_STATUS_MAP.PENDING_SEND;
       return `
         <article class="history-row">
           <div class="history-left">
@@ -399,7 +611,10 @@ function renderHistory() {
               <div class="history-meta">${escapeHtml(d.event_name)}・${formatDateTime(d.created_at)}</div>
             </div>
           </div>
-          <span class="dispatch-pill ${st.cls}">${st.label}</span>
+          <div class="history-actions">
+            <span class="dispatch-pill ${st.cls}">${st.label}</span>
+            <button type="button" class="btn-view-draw" data-draw-id="${escapeHtml(d.id)}" data-nosnippet>檢視</button>
+          </div>
         </article>
       `;
     })
@@ -422,7 +637,6 @@ function renderAudioControls() {
 
 function switchTab(tabName) {
   if (tabName === 'history' && !state.user) {
-    // Lazy Auth: prompt auth modal when guest clicks "我的中獎紀錄"
     state.activeTab = 'history';
     updateTabDom();
     requireAuth(() => {
@@ -450,7 +664,6 @@ async function loadEventPool(eventId) {
   try {
     const data = await api.getPool(eventId);
     state.currentPool = data.prizes || [];
-    // Refresh event snapshot if updated
     const idx = state.events.findIndex((e) => e.id === eventId);
     if (idx >= 0 && data.event) {
       state.events[idx] = { ...state.events[idx], ...data.event };
@@ -490,6 +703,9 @@ async function loadUserProfile() {
 }
 
 function applyProfilePayload(payload) {
+  if (payload.token) {
+    setAuthToken(payload.token);
+  }
   state.user = payload.user || null;
   state.poolStates = payload.pool_states || {};
   state.draws = payload.draws || [];
@@ -506,16 +722,16 @@ async function bootstrap() {
     navigator.serviceWorker.register('/sw.js').catch(() => {});
   }
 
+  state.pwaInstalled = detectStandaloneMode();
+  renderPwaInstallState();
   renderAudioControls();
   audioEngine.onChange(renderAudioControls);
 
   try {
-    // Sync server clock (/api/time) and fetch event list (/api/init) in parallel
     const [, initData] = await Promise.all([api.syncTime().catch(() => null), api.init()]);
     state.events = initData.events || [];
     if (initData.supportEmail) state.supportEmail = initData.supportEmail;
 
-    // Pick default open event (2026 聖誕節) or first event
     const openEv = state.events.find((e) => e.status === 'OPEN') || state.events[0];
     if (openEv) {
       state.selectedEventId = openEv.id;
@@ -533,7 +749,6 @@ async function bootstrap() {
     showToast(err.message || '初始化失敗', 'error');
   }
 
-  // Server-synced countdown tick
   window.setInterval(renderCountdown, 1000);
 }
 
@@ -554,7 +769,6 @@ async function handleDraw() {
   drawBtn.disabled = true;
   $('btn-draw-label').textContent = '正在開啟幸運禮盒...';
 
-  // Reset card to front & play shake + draw SFX
   card.classList.remove('is-flipped');
   card.classList.add('is-shaking');
   audioEngine.playSfx('draw_start');
@@ -567,7 +781,6 @@ async function handleDraw() {
 
     card.classList.remove('is-shaking');
 
-    // Populate revealed card back
     const draw = result.draw;
     const tierEl = $('result-tier');
     tierEl.className = `result-tier-pill tier-${draw.tier}`;
@@ -587,7 +800,6 @@ async function handleDraw() {
       ? `好運值 +${Math.max(0, result.pool_state.luck_delta || 0)}，歐氣持續累積中！`
       : '已鎖定限量序號！將於冷卻期自動寄送至你的綁定信箱';
 
-    // Flip card & celebrate
     card.classList.add('is-flipped');
     const sfxKey = draw.tier === 'SSR' ? 'win_ssr' : draw.tier === 'SR' ? 'win_sr' : draw.tier === 'R' ? 'win_r' : 'win_n';
     audioEngine.playSfx(sfxKey);
@@ -595,7 +807,6 @@ async function handleDraw() {
       launchConfetti(draw.tier);
     }
 
-    // Update pool & user state seamlessly
     state.currentPool = result.prizes || state.currentPool;
     if (result.pool_state) {
       state.poolStates[result.pool_state.pool_category] = {
@@ -611,8 +822,10 @@ async function handleDraw() {
       tier: draw.tier,
       prize_name: draw.name,
       prize_description: draw.description,
+      is_grand_prize: draw.is_grand_prize,
       is_unlimited: draw.is_unlimited,
       email_status: draw.email_status,
+      prize_code: null,
       sent_at: null,
       created_at: draw.created_at
     });
@@ -640,12 +853,10 @@ async function handleShare() {
       await navigator.share({ title, text: shareText, url: shareUrl });
       return;
     } catch (err) {
-      // If user explicitly cancelled native share sheet, stop quietly; otherwise fall back to modal
       if (err && err.name === 'AbortError') return;
     }
   }
 
-  // Fallback for Discord In-App Browser & desktop browsers
   const box = $('share-text-box');
   box.value = shareText;
   openModal('modal-share');
@@ -659,13 +870,7 @@ async function copyShareText() {
   const box = $('share-text-box');
   const text = box.value;
   try {
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      await navigator.clipboard.writeText(text);
-    } else {
-      box.focus();
-      box.select();
-      document.execCommand('copy');
-    }
+    await copyPlainText(text);
     audioEngine.playSfx('success');
     showToast('已複製分享內容！可直接貼到 Discord 或社群', 'success');
   } catch {
@@ -677,8 +882,23 @@ async function copyShareText() {
 
 // ==================== Event Listeners ====================
 function bindEvents() {
-  // CRITICAL iOS Audio Safety:
-  // Unlock Web Audio ONLY on real user click/tap on interactive elements, NEVER on page load!
+  initPasswordToggles();
+
+  // Capture PWA beforeinstallprompt & appinstalled
+  window.addEventListener('beforeinstallprompt', (e) => {
+    e.preventDefault();
+    state.deferredInstallPrompt = e;
+    renderPwaInstallState();
+  });
+
+  window.addEventListener('appinstalled', () => {
+    state.deferredInstallPrompt = null;
+    state.pwaInstalled = true;
+    renderPwaInstallState();
+    showToast('已成功安裝應用程式！', 'success');
+  });
+
+  // CRITICAL iOS Audio Safety: unlock Web Audio ONLY on real user click on interactive elements
   document.addEventListener(
     'click',
     (e) => {
@@ -726,17 +946,21 @@ function bindEvents() {
   $('btn-audio').addEventListener('click', () => {
     audioEngine.playSfx('click');
     renderAudioControls();
+    renderPwaInstallState();
     openModal('modal-audio');
   });
+
+  $('btn-pwa-install').addEventListener('click', handlePwaInstallClick);
 
   $('btn-profile').addEventListener('click', async () => {
     audioEngine.playSfx('click');
     if (!requireAuth(async () => {
       await loadUserProfile();
+      switchProfileTab('id');
       openModal('modal-profile');
     })) return;
-    $('profile-feedback').classList.add('hidden');
     await loadUserProfile();
+    switchProfileTab('id');
     openModal('modal-profile');
   });
 
@@ -746,6 +970,28 @@ function bindEvents() {
   });
 
   $('btn-copy-share').addEventListener('click', copyShareText);
+
+  // Copy sent prize code inside draw detail modal
+  $('btn-copy-prize-code').addEventListener('click', async () => {
+    const code = $('detail-code-value').textContent.trim();
+    if (!code) return;
+    try {
+      await copyPlainText(code);
+      audioEngine.playSfx('success');
+      showToast('已複製專屬序號！', 'success');
+    } catch {
+      showToast('請長按序號手動複製', 'info');
+    }
+  });
+
+  // Delegated click for History "檢視" button
+  $('history-list').addEventListener('click', (e) => {
+    const btn = e.target.closest('.btn-view-draw');
+    if (!btn) return;
+    audioEngine.playSfx('click');
+    const drawId = btn.getAttribute('data-draw-id');
+    if (drawId) openDrawDetailModal(drawId);
+  });
 
   // Draw & Card Reset
   $('btn-draw').addEventListener('click', () => {
@@ -796,7 +1042,6 @@ function bindEvents() {
         identifier: $('login-identifier').value.trim(),
         password: $('login-password').value
       });
-      setAuthToken(payload.token);
       applyProfilePayload(payload);
       await loadEventPool(state.selectedEventId);
       closeModal('modal-auth');
@@ -828,7 +1073,6 @@ function bindEvents() {
         email: $('reg-email').value.trim(),
         password: $('reg-password').value
       });
-      setAuthToken(payload.token);
       applyProfilePayload(payload);
       await loadEventPool(state.selectedEventId);
       closeModal('modal-auth');
@@ -880,7 +1124,61 @@ function bindEvents() {
     }
   });
 
-  // Profile email update & logout
+  // Profile modal 3-tab switcher (ID / Email / Password)
+  $('profile-tab-id').addEventListener('click', () => {
+    audioEngine.playSfx('click');
+    switchProfileTab('id');
+  });
+  $('profile-tab-email').addEventListener('click', () => {
+    audioEngine.playSfx('click');
+    switchProfileTab('email');
+  });
+  $('profile-tab-password').addEventListener('click', () => {
+    audioEngine.playSfx('click');
+    switchProfileTab('password');
+  });
+
+  // Profile Form A: Change Discord ID
+  $('form-profile-id').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fb = $('profile-id-feedback');
+    fb.className = 'form-error hidden';
+
+    if (isEffectiveProfileLocked()) {
+      fb.className = 'form-error';
+      fb.textContent = state.profileLockMessage || `派信作業中暫停修改，急件請聯繫 ${state.supportEmail}`;
+      return;
+    }
+
+    const btn = $('btn-profile-id-save');
+    btn.disabled = true;
+    try {
+      const res = await api.updateProfile({
+        dc_id: $('profile-new-dc-id').value.trim(),
+        current_password: $('profile-id-password').value
+      });
+      applyProfilePayload(res);
+      $('form-profile-id').reset();
+      resetPasswordFieldsIn($('form-profile-id'));
+      audioEngine.playSfx('success');
+      fb.className = 'form-success';
+      fb.textContent = res.message || 'Discord ID 已更新！';
+      showToast('Discord ID 已成功更新', 'success');
+    } catch (err) {
+      audioEngine.playSfx('error');
+      if (err.status === 423) {
+        state.profileLocked = true;
+        state.profileLockMessage = err.message;
+        renderUserMetricsAndLock();
+      }
+      fb.className = 'form-error';
+      fb.textContent = err.message || '更新失敗';
+    } finally {
+      if (!isEffectiveProfileLocked()) btn.disabled = false;
+    }
+  });
+
+  // Profile Form B: Change Email
   $('form-profile-email').addEventListener('submit', async (e) => {
     e.preventDefault();
     const fb = $('profile-feedback');
@@ -895,16 +1193,66 @@ function bindEvents() {
     const btn = $('btn-profile-save');
     btn.disabled = true;
     try {
-      const res = await api.updateEmail({
+      const res = await api.updateProfile({
         email: $('profile-new-email').value.trim(),
-        password: $('profile-confirm-password').value
+        current_password: $('profile-confirm-password').value
       });
       applyProfilePayload(res);
       $('form-profile-email').reset();
+      resetPasswordFieldsIn($('form-profile-email'));
       audioEngine.playSfx('success');
       fb.className = 'form-success';
       fb.textContent = res.message || '信箱已更新！';
       showToast('收件信箱已成功更新', 'success');
+    } catch (err) {
+      audioEngine.playSfx('error');
+      if (err.status === 423) {
+        state.profileLocked = true;
+        state.profileLockMessage = err.message;
+        renderUserMetricsAndLock();
+      }
+      fb.className = 'form-error';
+      fb.textContent = err.message || '更新失敗';
+    } finally {
+      if (!isEffectiveProfileLocked()) btn.disabled = false;
+    }
+  });
+
+  // Profile Form C: Change Password
+  $('form-profile-password').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fb = $('profile-pwd-feedback');
+    fb.className = 'form-error hidden';
+
+    if (isEffectiveProfileLocked()) {
+      fb.className = 'form-error';
+      fb.textContent = state.profileLockMessage || `派信作業中暫停修改，急件請聯繫 ${state.supportEmail}`;
+      return;
+    }
+
+    const newPwd = $('profile-pwd-new').value;
+    const confirmPwd = $('profile-pwd-confirm').value;
+    if (newPwd !== confirmPwd) {
+      audioEngine.playSfx('error');
+      fb.className = 'form-error';
+      fb.textContent = '兩次輸入的新密碼不一致，請重新確認';
+      return;
+    }
+
+    const btn = $('btn-profile-pwd-save');
+    btn.disabled = true;
+    try {
+      const res = await api.updateProfile({
+        new_password: newPwd,
+        current_password: $('profile-pwd-current').value
+      });
+      applyProfilePayload(res);
+      $('form-profile-password').reset();
+      resetPasswordFieldsIn($('form-profile-password'));
+      audioEngine.playSfx('success');
+      fb.className = 'form-success';
+      fb.textContent = res.message || '登入密碼已成功更新！';
+      showToast('登入密碼已更新', 'success');
     } catch (err) {
       audioEngine.playSfx('error');
       if (err.status === 423) {
@@ -949,24 +1297,12 @@ function bindEvents() {
     audioEngine.updateSettings({ sfxVolume: Number(e.target.value) / 100 }, true);
   });
 
-  // Modal close handlers
+  // Explicit Modal close handlers ONLY (NEVER close modals when clicking backdrop empty space!)
   document.querySelectorAll('[data-close-modal]').forEach((btn) => {
     btn.addEventListener('click', () => {
       audioEngine.playSfx('click');
       closeModal(btn.getAttribute('data-close-modal'));
     });
-  });
-
-  document.querySelectorAll('.modal-backdrop').forEach((backdrop) => {
-    backdrop.addEventListener('click', (e) => {
-      if (e.target === backdrop) {
-        closeModal(backdrop.id);
-      }
-    });
-  });
-
-  document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') closeAllModals();
   });
 }
 

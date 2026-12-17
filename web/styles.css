@@ -1359,6 +1359,189 @@ body {
   -webkit-user-select: all;
 }
 
+/* Password Visibility Toggle */
+.password-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.password-wrap input {
+  padding-right: 44px;
+}
+
+.btn-toggle-pw {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 34px;
+  height: 34px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 0.18s ease, color 0.18s ease;
+}
+
+.btn-toggle-pw:hover {
+  background-color: var(--bg-subtle);
+  color: var(--text-primary);
+}
+
+.btn-toggle-pw[aria-pressed="true"] {
+  color: var(--accent-primary);
+}
+
+/* 3-Tab Profile Switcher */
+.profile-switcher {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 5px;
+  padding: 4px;
+  border-radius: 12px;
+  background-color: var(--bg-page);
+  border: 1px solid var(--border-warm);
+  margin-bottom: 16px;
+}
+
+/* PWA Install Section inside Settings */
+.pwa-install-row {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.pwa-desc {
+  margin: 4px 0 0;
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+  line-height: 1.5;
+}
+
+.pwa-install-hint {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 9px;
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-warm);
+  font-size: 0.8rem;
+  color: var(--text-primary);
+  line-height: 1.55;
+}
+
+/* History Row Actions & View Button */
+.history-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.btn-view-draw {
+  padding: 5px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--border-strong);
+  background-color: var(--bg-surface);
+  color: var(--accent-primary);
+  font-family: var(--font-sans);
+  font-size: 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.18s ease, border-color 0.18s ease;
+}
+
+.btn-view-draw:hover {
+  background-color: var(--accent-soft);
+  border-color: var(--accent-primary);
+}
+
+/* Winning Detail Modal */
+.draw-detail-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.draw-detail-hero {
+  padding: 16px;
+  border-radius: var(--radius-md);
+  background-color: var(--bg-page);
+  border: 1px solid var(--border-warm);
+}
+
+.draw-detail-badges {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.draw-detail-name {
+  margin: 0 0 6px;
+  font-family: var(--font-serif);
+  font-size: 1.12rem;
+  color: var(--text-primary);
+  line-height: 1.4;
+}
+
+.draw-detail-desc {
+  margin: 0;
+  font-size: 0.85rem;
+  color: var(--text-secondary);
+  line-height: 1.6;
+}
+
+.kv-code {
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+  color: var(--text-secondary);
+  word-break: break-all;
+}
+
+.detail-code-box {
+  padding: 14px;
+  border-radius: var(--radius-sm);
+  background-color: var(--bg-page);
+  border: 2px dashed var(--accent-gold);
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.detail-code-label {
+  font-size: 0.78rem;
+  color: var(--text-secondary);
+}
+
+.detail-code-value {
+  font-family: var(--font-mono);
+  font-size: 1.05rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--accent-primary);
+  word-break: break-all;
+  user-select: all;
+  -webkit-user-select: all;
+}
+
+.detail-delivery-note {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background-color: var(--bg-subtle);
+  font-size: 0.82rem;
+  color: var(--text-secondary);
+  line-height: 1.6;
+}
+
 /* ==================== Toast & Confetti ==================== */
 .toast-container {
   position: fixed;
@@ -1468,5 +1651,12 @@ body {
   .history-row {
     flex-direction: column;
     align-items: flex-start;
+  }
+
+  .history-actions {
+    width: 100%;
+    justify-content: space-between;
+    padding-top: 8px;
+    border-top: 1px dashed var(--border-warm);
   }
 }

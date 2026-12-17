@@ -92,6 +92,8 @@ export const api = {
   getMe: () => requestJson('/api/me', { auth: true }),
   updateEmail: ({ email, password }) =>
     requestJson('/api/me/email', { method: 'PATCH', body: { email, password }, auth: true }),
+  updateProfile: (payload) =>
+    requestJson('/api/me/profile', { method: 'PATCH', body: payload, auth: true }),
   draw: (eventId) =>
     requestJson(`/api/events/${encodeURIComponent(eventId)}/draw`, { method: 'POST', auth: true }),
   redeemCode: (code) =>
