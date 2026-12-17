@@ -94,6 +94,15 @@ export const api = {
     requestJson('/api/me/email', { method: 'PATCH', body: { email, password }, auth: true }),
   updateProfile: (payload) =>
     requestJson('/api/me/profile', { method: 'PATCH', body: payload, auth: true }),
+  completeDiscordBinding: ({ bind_token, email, password }) =>
+    requestJson('/api/auth/discord/complete', {
+      method: 'POST',
+      body: { bind_token, email, password }
+    }),
+  getDiscordLoginUrl: () => {
+    const returnTo = `${window.location.origin}${window.location.pathname}`;
+    return `${API_BASE}/api/auth/discord/login?return_to=${encodeURIComponent(returnTo)}`;
+  },
   draw: (eventId) =>
     requestJson(`/api/events/${encodeURIComponent(eventId)}/draw`, { method: 'POST', auth: true }),
   redeemCode: (code) =>

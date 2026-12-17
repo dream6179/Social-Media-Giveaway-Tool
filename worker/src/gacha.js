@@ -124,15 +124,51 @@ export async function getEventPrizesWithStock(db, eventId, luckPoints = 0) {
   });
 }
 
+export function resolveEventRuntimeStatus(event, now) {
+  if (!event) {
+    return { effectiveStatus: 'LOCKED', drawOpen: false, phase: 'LOCKED' };
+  }
+  const rawStatus = event.status || 'LOCKED';
+  if (rawStatus === 'LOCKED') {
+    return { effectiveStatus: 'LOCKED', drawOpen: false, phase: 'LOCKED' };
+  }
+  if (rawStatus === 'ENDED') {
+    return { effectiveStatus: 'ENDED', drawOpen: false, phase: 'ENDED' };
+  }
+
+  const startAt = event.draw_start_at != null ? Number(event.draw_start_at) : null;
+  const endAt = event.draw_end_at != null ? Number(event.draw_end_at) : null;
+
+  if (rawStatus === 'COOLDOWN') {
+    return { effectiveStatus: 'COOLDOWN', drawOpen: false, phase: 'COOLDOWN' };
+  }
+
+  if (startAt !== null && now < startAt) {
+    return { effectiveStatus: 'UPCOMING', drawOpen: false, phase: 'PRE_OPEN' };
+  }
+
+  if (endAt !== null && now > endAt) {
+    return { effectiveStatus: 'COOLDOWN', drawOpen: false, phase: 'COOLDOWN' };
+  }
+
+  return { effectiveStatus: 'OPEN', drawOpen: true, phase: 'OPEN' };
+}
+
 export async function ensureAutoRefillForOpenEvents(db, userId, now) {
-  const openEvents = await db.query(
-    `SELECT id, pool_category, auto_refill_cap
+  const activeEvents = await db.query(
+    `SELECT id, pool_category, status, auto_refill_cap, draw_start_at, draw_end_at
      FROM events
      WHERE status = 'OPEN' AND auto_refill_cap > 0
      ORDER BY sort_order ASC`
   );
 
-  for (const ev of openEvents) {
+  for (const ev of activeEvents) {
+    const runtime = resolveEventRuntimeStatus(ev, now);
+    // Allow pre-registering users (UPCOMING before draw_start_at) and active users (OPEN) to receive their initial refill
+    if (runtime.effectiveStatus !== 'OPEN' && runtime.effectiveStatus !== 'UPCOMING') {
+      continue;
+    }
+
     const cap = Number(ev.auto_refill_cap || 0);
     if (cap <= 0) continue;
 
@@ -165,10 +201,12 @@ export async function isEventInDispatchLock(db, event, now) {
   if (!event || !event.dispatch_lock_at) return false;
   const lockAt = Number(event.dispatch_lock_at);
   if (now < lockAt) return false;
-  if (event.status === 'ENDED') return false;
+
+  const runtime = resolveEventRuntimeStatus(event, now);
+  if (runtime.effectiveStatus === 'ENDED') return false;
 
   // Locked from dispatch_lock_at until all pending emails in this event are sent (or while COOLDOWN)
-  if (event.status === 'COOLDOWN') return true;
+  if (runtime.effectiveStatus === 'COOLDOWN') return true;
 
   const pending = await db.first(
     `SELECT COUNT(*) AS cnt FROM draws WHERE event_id = ? AND email_status = 'PENDING_SEND'`,
@@ -176,7 +214,6 @@ export async function isEventInDispatchLock(db, event, now) {
   );
   if (pending && Number(pending.cnt) > 0) return true;
 
-  // Also keep locked during the 5-minute pre-dispatch window up to dispatch_at
   if (event.dispatch_at && now <= Number(event.dispatch_at)) {
     return true;
   }
@@ -191,12 +228,12 @@ export async function getUserDispatchLockInfo(db, userId, now, supportEmail = 'x
     const evLocked = await isEventInDispatchLock(db, ev, now);
     if (!evLocked) continue;
 
-    // Check if user participated in this event OR if event is actively in COOLDOWN lock
+    const runtime = resolveEventRuntimeStatus(ev, now);
     const participated = await db.first(
       `SELECT 1 AS has_draw FROM draws WHERE user_id = ? AND event_id = ? LIMIT 1`,
       [userId, ev.id]
     );
-    if (participated || ev.status === 'COOLDOWN') {
+    if (participated || runtime.effectiveStatus === 'COOLDOWN') {
       lockedEventNames.push(ev.name);
     }
   }
@@ -216,16 +253,97 @@ export async function getUserDispatchLockInfo(db, userId, now, supportEmail = 'x
   };
 }
 
+export async function resetEventTestData(db, eventId, { force = false, now }) {
+  const event = await db.first(`SELECT * FROM events WHERE id = ?`, [eventId]);
+  if (!event) {
+    return { ok: false, status: 404, error: `找不到指定的活動卡池：${eventId}` };
+  }
+
+  const drawStartAt = event.draw_start_at != null ? Number(event.draw_start_at) : null;
+  if (drawStartAt !== null && now >= drawStartAt && !force) {
+    return {
+      ok: false,
+      status: 409,
+      code: 'RESET_REQUIRES_FORCE',
+      draw_start_at: drawStartAt,
+      error: '活動已超過正式開抽時間，為防止誤刪正式資料，請帶入 force: true 才允許重置'
+    };
+  }
+
+  // 1. Delete draws (including pending email dispatch queue) for this event
+  const delDraws = await db.run(`DELETE FROM draws WHERE event_id = ?`, [event.id]);
+
+  // 2. Restore all limited prize codes & stock for this event back to AVAILABLE
+  const restoreCodes = await db.run(
+    `UPDATE prize_codes
+     SET status = 'AVAILABLE', winner_user_id = NULL, reserved_at = NULL
+     WHERE prize_id IN (SELECT id FROM prizes WHERE event_id = ?)`,
+    [event.id]
+  );
+
+  // 3. Clear luck points & ticket states for this event's pool_category
+  const clearStates = await db.run(
+    `DELETE FROM user_pool_states WHERE pool_category = ?`,
+    [event.pool_category]
+  );
+
+  // 4. Clear test ticket code redemptions & usage counts for this pool_category
+  const clearRedemptions = await db.run(
+    `DELETE FROM ticket_code_redemptions
+     WHERE code IN (SELECT code FROM ticket_codes WHERE pool_category = ?)`,
+    [event.pool_category]
+  );
+  const resetCodes = await db.run(
+    `UPDATE ticket_codes SET current_uses = 0 WHERE pool_category = ?`,
+    [event.pool_category]
+  );
+
+  return {
+    ok: true,
+    status: 200,
+    data: {
+      event_id: event.id,
+      pool_category: event.pool_category,
+      driver: db.driver,
+      forced: Boolean(force),
+      draws_deleted: delDraws.changes ?? 0,
+      prize_codes_restored: restoreCodes.changes ?? 0,
+      pool_states_cleared: clearStates.changes ?? 0,
+      redemptions_cleared: clearRedemptions.changes ?? 0,
+      ticket_codes_reset: resetCodes.changes ?? 0,
+      reset_at: now
+    }
+  };
+}
+
 export async function performGachaDraw(db, userId, eventId, now) {
   const event = await db.first(`SELECT * FROM events WHERE id = ?`, [eventId]);
   if (!event) {
     return { ok: false, status: 404, error: '找不到指定的活動卡池' };
   }
-  if (event.status !== 'OPEN') {
+
+  const runtime = resolveEventRuntimeStatus(event, now);
+  if (!runtime.drawOpen) {
+    if (runtime.phase === 'PRE_OPEN') {
+      return {
+        ok: false,
+        status: 403,
+        code: 'EVENT_NOT_STARTED',
+        error: `【${event.name}】尚未到正式開抽時間，目前僅開放提前登入與綁定信箱，敬請期待開抽倒數！`
+      };
+    }
+    if (runtime.phase === 'COOLDOWN') {
+      return {
+        ok: false,
+        status: 403,
+        code: 'EVENT_COOLDOWN',
+        error: `【${event.name}】抽卡已截止，目前已進入冷卻期等待統一派信！`
+      };
+    }
     return {
       ok: false,
       status: 403,
-      error: event.status === 'LOCKED' ? '此活動尚未開放，敬請期待！' : '此活動目前已停止抽卡'
+      error: runtime.effectiveStatus === 'LOCKED' ? '此活動尚未開放，敬請期待！' : '此活動目前已停止抽卡'
     };
   }
 

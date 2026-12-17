@@ -27,7 +27,11 @@ const state = {
   isDrawing: false,
   pendingAction: null,
   deferredInstallPrompt: null,
-  pwaInstalled: false
+  pwaInstalled: false,
+  discordOAuthEnabled: true,
+  discordOAuthRequired: false,
+  pendingBindToken: '',
+  countdownReloadedForEvent: null
 };
 
 const $ = (id) => document.getElementById(id);
@@ -345,10 +349,32 @@ function renderEventSelector() {
   for (const ev of state.events) {
     const opt = document.createElement('option');
     opt.value = ev.id;
-    const tag = ev.status === 'OPEN' ? '開放中' : ev.status === 'LOCKED' ? '尚未開放' : ev.status === 'COOLDOWN' ? '派信中' : '已結束';
+    const tag =
+      ev.status === 'OPEN'
+        ? '開放中'
+        : ev.status === 'UPCOMING'
+        ? '即將開抽'
+        : ev.status === 'LOCKED'
+        ? '尚未開放'
+        : ev.status === 'COOLDOWN'
+        ? '冷卻派信中'
+        : '已結束';
     opt.textContent = `${ev.name}（${tag}）`;
     if (ev.id === state.selectedEventId) opt.selected = true;
     sel.appendChild(opt);
+  }
+}
+
+function renderDiscordAuthVisibility() {
+  const oauthSection = $('discord-oauth-section');
+  if (oauthSection) {
+    oauthSection.classList.toggle('hidden', !state.discordOAuthEnabled);
+  }
+  const onlyNotice = $('register-discord-only-notice');
+  const manualFields = $('register-manual-fields');
+  if (onlyNotice && manualFields) {
+    onlyNotice.classList.toggle('hidden', !state.discordOAuthRequired);
+    manualFields.classList.toggle('hidden', state.discordOAuthRequired);
   }
 }
 
@@ -370,6 +396,10 @@ function renderThemeAndHero() {
     badge.classList.add('status-open');
     badge.textContent = '開放抽卡中';
     $('event-subtitle').textContent = '溫暖護眼米色系・免登入自由瀏覽獎池機率，按下抽卡再綁定帳號';
+  } else if (ev.status === 'UPCOMING') {
+    badge.classList.add('status-cooldown');
+    badge.textContent = '12/24 準時開抽・提前綁定中';
+    $('event-subtitle').textContent = '限定台灣時間 12/24 當天開抽・現在即可提前使用 Discord 登入並綁定收件信箱';
   } else if (ev.status === 'LOCKED') {
     badge.classList.add('status-locked');
     badge.textContent = '尚未開放';
@@ -377,24 +407,31 @@ function renderThemeAndHero() {
   } else if (ev.status === 'COOLDOWN') {
     badge.classList.add('status-cooldown');
     badge.textContent = '冷卻期派信中';
-    $('event-subtitle').textContent = '本檔期抽卡已截止，系統正依序寄出限量獎品序號至得獎者信箱';
+    $('event-subtitle').textContent = '本檔期抽卡已於 12/24 23:59:59 結束，系統正準備於 12/25 後統一派信';
   } else {
     badge.classList.add('status-locked');
     badge.textContent = '活動已結束';
     $('event-subtitle').textContent = '感謝所有社群夥伴熱情參與，敬請期待下一場節日活動';
   }
 
-  $('stage-open').classList.toggle('hidden', ev.status !== 'OPEN');
+  // UPCOMING stays inside stage-open so users see metrics, countdown, card preview & early Discord binding
+  const showInteractiveStage = ev.status === 'OPEN' || ev.status === 'UPCOMING';
+  $('stage-open').classList.toggle('hidden', !showInteractiveStage);
   $('stage-locked').classList.toggle('hidden', ev.status !== 'LOCKED');
   $('stage-cooldown').classList.toggle('hidden', ev.status !== 'COOLDOWN' && ev.status !== 'ENDED');
 
+  const preopenBox = $('preopen-notice-box');
+  if (preopenBox) {
+    preopenBox.classList.toggle('hidden', ev.status !== 'UPCOMING');
+  }
+
   if (ev.status === 'LOCKED') {
     $('locked-title').textContent = `${ev.name} — 尚未開放，敬請期待`;
-    const openEv = state.events.find((e) => e.status === 'OPEN');
+    const openEv = state.events.find((e) => e.status === 'OPEN' || e.status === 'UPCOMING');
     const backBtn = $('btn-back-open-event');
     if (openEv) {
       backBtn.classList.remove('hidden');
-      backBtn.textContent = `切換至開放中的「${openEv.name}」`;
+      backBtn.textContent = `切換至「${openEv.name}」`;
     } else {
       backBtn.classList.add('hidden');
     }
@@ -403,7 +440,9 @@ function renderThemeAndHero() {
   if (ev.status === 'ENDED') {
     $('cooldown-title').textContent = `${ev.name} 活動已圓滿結束`;
   } else if (ev.status === 'COOLDOWN') {
-    $('cooldown-title').textContent = `${ev.name} — 冷卻期批次派信中`;
+    $('cooldown-title').textContent = `${ev.name} — 冷卻期等待派信中`;
+    $('cooldown-desc').textContent =
+      '本檔期抽卡已於台灣時間 12/24 23:59:59 截止，系統將於 12/25 後統一透過 Resend 寄出中獎通知信與序號，請至下方「我的中獎紀錄」查看狀態。';
   }
 
   renderCountdown();
@@ -412,12 +451,45 @@ function renderThemeAndHero() {
 function renderCountdown() {
   const ev = getSelectedEvent();
   const strip = $('countdown-strip');
-  if (!ev || (!ev.dispatch_at && !ev.dispatch_lock_at) || ev.status === 'ENDED') {
+  const preopenVal = $('preopen-countdown-value');
+  if (!ev || ev.status === 'ENDED') {
     strip.classList.add('hidden');
     return;
   }
 
   const now = getSyncedNowSec();
+
+  // Phase A: Before draw_start_at (e.g. before 2026-12-24T00:00:00+08:00)
+  if (ev.status === 'UPCOMING' && ev.draw_start_at) {
+    const remaining = ev.draw_start_at - now;
+    if (remaining <= 0 && state.countdownReloadedForEvent !== `${ev.id}:open`) {
+      state.countdownReloadedForEvent = `${ev.id}:open`;
+      bootstrap();
+      return;
+    }
+    const formatted = formatCountdown(remaining);
+    strip.classList.remove('hidden');
+    $('countdown-label').textContent = '距離台灣時間 12/24 00:00 開抽倒數';
+    $('countdown-value').textContent = formatted;
+    if (preopenVal) preopenVal.textContent = formatted;
+    return;
+  }
+
+  // Phase B: During draw window (12/24 00:00:00 ~ 23:59:59+08:00)
+  if (ev.status === 'OPEN' && ev.draw_end_at) {
+    const remaining = ev.draw_end_at - now;
+    if (remaining <= 0 && state.countdownReloadedForEvent !== `${ev.id}:close`) {
+      state.countdownReloadedForEvent = `${ev.id}:close`;
+      bootstrap();
+      return;
+    }
+    strip.classList.remove('hidden');
+    $('countdown-label').textContent = '距離 12/24 23:59:59 抽卡截止';
+    $('countdown-value').textContent = formatCountdown(remaining);
+    return;
+  }
+
+  // Phase C: Cooldown / dispatch countdown
   if (ev.dispatch_lock_at && now < ev.dispatch_lock_at) {
     strip.classList.remove('hidden');
     $('countdown-label').textContent = ev.status === 'LOCKED' ? '預計派信鎖定時間' : '距離派信前 5 分鐘鎖定';
@@ -448,6 +520,7 @@ function isEffectiveProfileLocked() {
 function renderUserMetricsAndLock() {
   const ev = getSelectedEvent();
   const poolCategory = ev?.pool_category || 'festival';
+  const isUpcoming = ev?.status === 'UPCOMING';
   const locked = isEffectiveProfileLocked();
   const lockMsg = state.profileLockMessage || `派信作業中暫停修改，急件請聯繫 ${state.supportEmail}`;
 
@@ -461,6 +534,14 @@ function renderUserMetricsAndLock() {
   profileBtn.classList.toggle('is-locked', locked);
   profileBtn.title = locked ? lockMsg : '個人資料編輯';
   $('profile-btn-label').textContent = state.user ? (locked ? '資料鎖定' : '個人資料') : '個人資料';
+
+  // Pre-open binding CTA vs verified status
+  const preopenAuthActions = $('preopen-auth-actions');
+  const preopenVerified = $('preopen-verified-badge');
+  if (preopenAuthActions && preopenVerified) {
+    preopenAuthActions.classList.toggle('hidden', Boolean(state.user));
+    preopenVerified.classList.toggle('hidden', !state.user);
+  }
 
   // Profile modal lock controls across all 3 forms (ID, Email, Password)
   $('profile-lock-notice').classList.toggle('hidden', !locked);
@@ -488,9 +569,12 @@ function renderUserMetricsAndLock() {
   $('btn-profile-pwd-save').textContent = locked ? '派信作業中暫停修改' : '更新登入密碼';
 
   if (state.user) {
-    $('profile-dc-id').textContent = state.user.dc_id;
+    const dcLabel = state.user.dc_username
+      ? `${state.user.dc_username}（${state.user.dc_id}）`
+      : state.user.dc_id;
+    $('profile-dc-id').textContent = dcLabel;
     $('profile-masked-email').textContent = state.user.masked_email;
-    $('user-inline-status').textContent = `已登入：${state.user.dc_id}（${state.user.masked_email}）`;
+    $('user-inline-status').textContent = `已登入：${dcLabel}・${state.user.masked_email}`;
 
     const ps = state.poolStates[poolCategory] || { tickets: 0, luck_points: 0, luck_max: 100, luck_multiplier: 1 };
     $('ticket-count').textContent = String(ps.tickets);
@@ -505,21 +589,33 @@ function renderUserMetricsAndLock() {
 
     const drawBtn = $('btn-draw');
     if (!state.isDrawing) {
-      drawBtn.disabled = ps.tickets <= 0;
-      $('btn-draw-label').textContent =
-        ps.tickets > 0 ? '立即抽卡（消耗 1 張抽獎券）' : '抽獎券不足（請先兌換序號）';
+      if (isUpcoming) {
+        drawBtn.disabled = true;
+        $('btn-draw-label').textContent = '12/24 00:00（台灣時間）準時開放抽卡';
+      } else {
+        drawBtn.disabled = ps.tickets <= 0;
+        $('btn-draw-label').textContent =
+          ps.tickets > 0 ? '立即抽卡（消耗 1 張抽獎券）' : '抽獎券不足（請先兌換序號）';
+      }
     }
   } else {
     $('ticket-count').textContent = '1';
-    $('ticket-hint').textContent = '登入免費領取 1 張初始券';
+    $('ticket-hint').textContent = '綁定帳號即可領取 1 張初始券';
     $('luck-bar-fill').style.width = '0%';
     $('luck-progress-bar').setAttribute('aria-valuenow', '0');
     $('luck-points-text').textContent = '0 / 100 點';
     $('luck-multiplier').textContent = '1.00x';
-    $('user-inline-status').textContent = '訪客模式：點擊抽卡時再快速登入或註冊';
+    $('user-inline-status').textContent = isUpcoming
+      ? '現在可提前使用 Discord 登入並綁定收件信箱'
+      : '訪客模式：點擊抽卡時再快速登入或驗證 Discord 資格';
     if (!state.isDrawing) {
-      $('btn-draw').disabled = false;
-      $('btn-draw-label').textContent = '立即抽卡（免費體驗）';
+      if (isUpcoming) {
+        $('btn-draw').disabled = true;
+        $('btn-draw-label').textContent = '尚未開抽・12/24 00:00（台灣時間）準時開放';
+      } else {
+        $('btn-draw').disabled = false;
+        $('btn-draw-label').textContent = '立即抽卡（免費體驗）';
+      }
     }
   }
 }
@@ -716,11 +812,54 @@ function applyProfilePayload(payload) {
   renderHistory();
 }
 
+let countdownIntervalId = null;
+
+function handleDiscordHashCallback() {
+  const rawHash = window.location.hash ? window.location.hash.slice(1) : '';
+  if (!rawHash) return null;
+
+  const params = new URLSearchParams(rawHash);
+  const discordToken = params.get('discord_token');
+  const discordBind = params.get('discord_bind');
+  const discordError = params.get('discord_error');
+
+  if (!discordToken && !discordBind && !discordError) {
+    return null;
+  }
+
+  // Immediately clear sensitive tokens/errors from browser address bar
+  try {
+    window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`);
+  } catch {
+    window.location.hash = '';
+  }
+
+  if (discordToken) {
+    setAuthToken(discordToken);
+    return { type: 'token' };
+  }
+
+  if (discordBind) {
+    state.pendingBindToken = discordBind;
+    $('bind-dc-name').textContent = params.get('dc_name') || params.get('dc_id') || '-';
+    $('bind-dc-id').textContent = params.get('dc_id') || '-';
+    $('bind-error').classList.add('hidden');
+    return { type: 'bind' };
+  }
+
+  if (discordError) {
+    return { type: 'error', message: discordError };
+  }
+  return null;
+}
+
 async function bootstrap() {
   // Register Network-First PWA Service Worker
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('/sw.js').catch(() => {});
   }
+
+  const oauthCallback = handleDiscordHashCallback();
 
   state.pwaInstalled = detectStandaloneMode();
   renderPwaInstallState();
@@ -731,10 +870,16 @@ async function bootstrap() {
     const [, initData] = await Promise.all([api.syncTime().catch(() => null), api.init()]);
     state.events = initData.events || [];
     if (initData.supportEmail) state.supportEmail = initData.supportEmail;
+    state.discordOAuthEnabled = initData.discord_oauth_enabled !== false;
+    state.discordOAuthRequired = Boolean(initData.discord_oauth_required);
+    renderDiscordAuthVisibility();
 
-    const openEv = state.events.find((e) => e.status === 'OPEN') || state.events[0];
-    if (openEv) {
-      state.selectedEventId = openEv.id;
+    const activeEv =
+      state.events.find((e) => e.id === state.selectedEventId) ||
+      state.events.find((e) => e.status === 'OPEN' || e.status === 'UPCOMING') ||
+      state.events[0];
+    if (activeEv) {
+      state.selectedEventId = activeEv.id;
     }
 
     renderEventSelector();
@@ -744,24 +889,44 @@ async function bootstrap() {
       loadUserProfile(),
       state.selectedEventId ? loadEventPool(state.selectedEventId) : Promise.resolve()
     ]);
+
+    if (oauthCallback?.type === 'token' && state.user) {
+      showToast(`Discord 驗證登入成功，歡迎 ${state.user.dc_username || state.user.dc_id}！`, 'success');
+    } else if (oauthCallback?.type === 'bind') {
+      openModal('modal-discord-bind');
+      setTimeout(() => $('bind-email')?.focus(), 80);
+    } else if (oauthCallback?.type === 'error') {
+      const errBox = $('discord-oauth-error');
+      errBox.textContent = oauthCallback.message;
+      errBox.classList.remove('hidden');
+      openModal('modal-auth');
+      showToast(oauthCallback.message, 'error');
+    }
   } catch (err) {
     $('prize-list').innerHTML = `<div class="empty-state">無法連線至活動伺服器，請稍後重新整理。</div>`;
     showToast(err.message || '初始化失敗', 'error');
   }
 
-  window.setInterval(renderCountdown, 1000);
+  if (!countdownIntervalId) {
+    countdownIntervalId = window.setInterval(renderCountdown, 1000);
+  }
 }
 
 // ==================== Actions ====================
 async function handleDraw() {
   if (state.isDrawing) return;
-  if (!requireAuth(() => handleDraw())) return;
 
   const ev = getSelectedEvent();
   if (!ev || ev.status !== 'OPEN') {
-    showToast('此活動目前尚未開放抽卡', 'error');
+    if (ev && ev.status === 'UPCOMING') {
+      showToast('尚未到台灣時間 12/24 00:00 開抽時間，請先完成 Discord 登入與信箱綁定！', 'info');
+    } else {
+      showToast('此活動目前尚未開放抽卡', 'error');
+    }
     return;
   }
+
+  if (!requireAuth(() => handleDraw())) return;
 
   const card = $('gacha-card');
   const drawBtn = $('btn-draw');
@@ -921,13 +1086,51 @@ function bindEvents() {
 
   $('btn-back-open-event').addEventListener('click', async () => {
     audioEngine.playSfx('click');
-    const openEv = state.events.find((e) => e.status === 'OPEN');
+    const openEv = state.events.find((e) => e.status === 'OPEN' || e.status === 'UPCOMING');
     if (!openEv) return;
     state.selectedEventId = openEv.id;
     $('event-selector').value = openEv.id;
     renderThemeAndHero();
     renderUserMetricsAndLock();
     await loadEventPool(openEv.id);
+  });
+
+  // Discord OAuth2 login triggers
+  const startDiscordLogin = () => {
+    audioEngine.playSfx('click');
+    window.location.href = api.getDiscordLoginUrl();
+  };
+  $('btn-discord-oauth')?.addEventListener('click', startDiscordLogin);
+  $('btn-preopen-discord')?.addEventListener('click', startDiscordLogin);
+
+  // Discord verified email + password binding form
+  $('form-discord-bind')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const errEl = $('bind-error');
+    errEl.classList.add('hidden');
+    const btn = $('btn-bind-submit');
+    btn.disabled = true;
+
+    try {
+      const payload = await api.completeDiscordBinding({
+        bind_token: state.pendingBindToken,
+        email: $('bind-email').value.trim(),
+        password: $('bind-password').value
+      });
+      state.pendingBindToken = '';
+      applyProfilePayload(payload);
+      await loadEventPool(state.selectedEventId);
+      closeModal('modal-discord-bind');
+      $('form-discord-bind').reset();
+      audioEngine.playSfx('success');
+      showToast(payload.message || 'Discord 綁定完成！已領取抽獎券', 'success');
+    } catch (err) {
+      audioEngine.playSfx('error');
+      errEl.textContent = err.message || '綁定失敗，請稍後再試';
+      errEl.classList.remove('hidden');
+    } finally {
+      btn.disabled = false;
+    }
   });
 
   // Topbar actions

@@ -1,5 +1,15 @@
 // Canonical SQLite schema & festive initial seed (mirrors migrations/0001_init.sql)
 
+// Explicit Taiwan Time (UTC+8) timestamps for 2026 Christmas draw window & post-12/25 cooldown dispatch
+export const XMAS_2026_DRAW_START_ISO = '2026-12-24T00:00:00+08:00';
+export const XMAS_2026_DRAW_END_ISO = '2026-12-24T23:59:59+08:00';
+export const XMAS_2026_DISPATCH_ISO = '2026-12-25T12:00:00+08:00';
+
+export const XMAS_2026_DRAW_START_AT = Math.floor(Date.parse(XMAS_2026_DRAW_START_ISO) / 1000);
+export const XMAS_2026_DRAW_END_AT = Math.floor(Date.parse(XMAS_2026_DRAW_END_ISO) / 1000);
+export const XMAS_2026_DISPATCH_AT = Math.floor(Date.parse(XMAS_2026_DISPATCH_ISO) / 1000);
+export const XMAS_2026_DISPATCH_LOCK_AT = XMAS_2026_DISPATCH_AT - 300;
+
 export const SCHEMA_STATEMENTS = [
   `CREATE TABLE IF NOT EXISTS events (
     id TEXT PRIMARY KEY,
@@ -8,6 +18,8 @@ export const SCHEMA_STATEMENTS = [
     theme_key TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'LOCKED',
     auto_refill_cap INTEGER DEFAULT 1,
+    draw_start_at INTEGER,
+    draw_end_at INTEGER,
     dispatch_lock_at INTEGER,
     dispatch_at INTEGER,
     sort_order INTEGER DEFAULT 0
@@ -15,6 +27,10 @@ export const SCHEMA_STATEMENTS = [
   `CREATE TABLE IF NOT EXISTS users (
     id TEXT PRIMARY KEY,
     dc_id TEXT NOT NULL UNIQUE,
+    dc_username TEXT,
+    dc_avatar TEXT,
+    dc_verified_guild_id TEXT,
+    dc_joined_at TEXT,
     email TEXT NOT NULL UNIQUE,
     normalized_email TEXT NOT NULL UNIQUE,
     password_hash TEXT NOT NULL,
@@ -183,7 +199,23 @@ async function upsertPrizesWithCodes(db, prizes) {
   }
 }
 
+async function ensureTableColumn(db, tableName, columnName, columnDef) {
+  const cols = await db.query(`PRAGMA table_info(${tableName})`);
+  const exists = cols.some((c) => c.name === columnName);
+  if (!exists) {
+    await db.exec(`ALTER TABLE ${tableName} ADD COLUMN ${columnName} ${columnDef}`);
+  }
+}
+
 async function applyDataMigrations(db, now) {
+  // Always ensure newly added columns exist on existing databases
+  await ensureTableColumn(db, 'events', 'draw_start_at', 'INTEGER');
+  await ensureTableColumn(db, 'events', 'draw_end_at', 'INTEGER');
+  await ensureTableColumn(db, 'users', 'dc_username', 'TEXT');
+  await ensureTableColumn(db, 'users', 'dc_avatar', 'TEXT');
+  await ensureTableColumn(db, 'users', 'dc_verified_guild_id', 'TEXT');
+  await ensureTableColumn(db, 'users', 'dc_joined_at', 'TEXT');
+
   const migV2 = '20261216_update_xmas26_prizes_v2';
   const applied = await db.first(`SELECT 1 AS ok FROM schema_migrations WHERE id = ?`, [migV2]);
   if (!applied) {
@@ -198,11 +230,22 @@ async function applyDataMigrations(db, now) {
       await db.run(`DELETE FROM prize_codes WHERE prize_id = ? AND status = 'AVAILABLE'`, [oldId]);
       await db.run(`DELETE FROM prizes WHERE id = ?`, [oldId]);
     }
-    // Reset unused AVAILABLE codes for xmas26_ssr_nitro_basic_1y so stock adjusts cleanly from 2 -> 1
     await db.run(`DELETE FROM prize_codes WHERE prize_id = 'xmas26_ssr_nitro_basic_1y' AND status = 'AVAILABLE'`);
 
     await upsertPrizesWithCodes(db, XMAS_2026_PRIZES);
     await db.run(`INSERT OR IGNORE INTO schema_migrations (id, applied_at) VALUES (?, ?)`, [migV2, now]);
+  }
+
+  const migV3 = '20261217_xmas26_window_and_discord_oauth';
+  const appliedV3 = await db.first(`SELECT 1 AS ok FROM schema_migrations WHERE id = ?`, [migV3]);
+  if (!appliedV3) {
+    await db.run(
+      `UPDATE events
+       SET draw_start_at = ?, draw_end_at = ?, dispatch_lock_at = ?, dispatch_at = ?
+       WHERE id = 'xmas_2026'`,
+      [XMAS_2026_DRAW_START_AT, XMAS_2026_DRAW_END_AT, XMAS_2026_DISPATCH_LOCK_AT, XMAS_2026_DISPATCH_AT]
+    );
+    await db.run(`INSERT OR IGNORE INTO schema_migrations (id, applied_at) VALUES (?, ?)`, [migV3, now]);
   }
 }
 
@@ -218,23 +261,32 @@ export async function ensureInitialized(db) {
     return;
   }
 
-  // 2026-12-26 20:00:00+08:00 (dispatch_at) and 5 min earlier (dispatch_lock_at)
-  const xmasDispatchAt = 1798286400;
-  const xmasLockAt = xmasDispatchAt - 300;
   // 2027-01-01 20:00:00+08:00
-  const nyeDispatchAt = 1798804800;
+  const nyeDispatchAt = Math.floor(Date.parse('2027-01-01T20:00:00+08:00') / 1000);
   const nyeLockAt = nyeDispatchAt - 300;
 
   await db.run(
-    `INSERT OR IGNORE INTO events (id, name, pool_category, theme_key, status, auto_refill_cap, dispatch_lock_at, dispatch_at, sort_order)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    ['xmas_2026', '2026 聖誕節', 'festival', 'christmas_beige', 'OPEN', 1, xmasLockAt, xmasDispatchAt, 1]
+    `INSERT OR IGNORE INTO events (id, name, pool_category, theme_key, status, auto_refill_cap, draw_start_at, draw_end_at, dispatch_lock_at, dispatch_at, sort_order)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      'xmas_2026',
+      '2026 聖誕節',
+      'festival',
+      'christmas_beige',
+      'OPEN',
+      1,
+      XMAS_2026_DRAW_START_AT,
+      XMAS_2026_DRAW_END_AT,
+      XMAS_2026_DISPATCH_LOCK_AT,
+      XMAS_2026_DISPATCH_AT,
+      1
+    ]
   );
 
   await db.run(
-    `INSERT OR IGNORE INTO events (id, name, pool_category, theme_key, status, auto_refill_cap, dispatch_lock_at, dispatch_at, sort_order)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    ['nye_2027', '2027 跨年夜', 'festival', 'nye_beige', 'LOCKED', 1, nyeLockAt, nyeDispatchAt, 2]
+    `INSERT OR IGNORE INTO events (id, name, pool_category, theme_key, status, auto_refill_cap, draw_start_at, draw_end_at, dispatch_lock_at, dispatch_at, sort_order)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ['nye_2027', '2027 跨年夜', 'festival', 'nye_beige', 'LOCKED', 1, null, null, nyeLockAt, nyeDispatchAt, 2]
   );
 
   const nyePreviewPrizes = [
@@ -293,6 +345,10 @@ export async function ensureInitialized(db) {
   await db.run(
     `INSERT OR IGNORE INTO schema_migrations (id, applied_at) VALUES (?, ?)`,
     ['20261216_update_xmas26_prizes_v2', now]
+  );
+  await db.run(
+    `INSERT OR IGNORE INTO schema_migrations (id, applied_at) VALUES (?, ?)`,
+    ['20261217_xmas26_window_and_discord_oauth', now]
   );
 
   // Seed 16-character ticket redemption codes (xxxx-xxxx-xxxx-xxxx)

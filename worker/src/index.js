@@ -1,4 +1,4 @@
-// Cloudflare Worker entrypoint: CORS, D1 / SQLite DO routing, and Cron email dispatcher
+// Cloudflare Worker entrypoint: CORS, D1 / SQLite DO routing, dual-store admin reset, and Cron email dispatcher
 
 import { createD1Adapter } from './db.js';
 import { ensureInitialized } from './schema.js';
@@ -46,7 +46,7 @@ export default {
         jsonResponse({
           service: 'festive-gacha-api',
           status: 'ok',
-          storage: env.DB ? 'd1' : 'do-sqlite',
+          storage: env.DB && env.GACHA_STORE ? 'd1+do-sqlite' : env.DB ? 'd1' : 'do-sqlite',
           serverTime: Math.floor(Date.now() / 1000)
         }),
         corsHeaders
@@ -54,6 +54,48 @@ export default {
     }
 
     try {
+      // Special dual-store coordination for POST /api/admin/reset-event when BOTH D1 and Durable Object are bound
+      if (request.method === 'POST' && url.pathname === '/api/admin/reset-event' && env.DB && env.GACHA_STORE) {
+        const rawBody = await request.text();
+        const d1Db = createD1Adapter(env.DB);
+        if (!d1Initialized) {
+          await ensureInitialized(d1Db);
+          d1Initialized = true;
+        }
+        const d1Req = new Request(request.url, {
+          method: 'POST',
+          headers: request.headers,
+          body: rawBody
+        });
+        const d1Resp = await handleApiRequest(d1Req, env, d1Db);
+        if (!d1Resp.ok) {
+          return attachCors(d1Resp, corsHeaders);
+        }
+        const d1Data = await d1Resp.json();
+
+        // Also clear Durable Object store so neither store retains stale test data
+        const doId = env.GACHA_STORE.idFromName('global-gacha-store');
+        const stub = env.GACHA_STORE.get(doId);
+        const doResp = await stub.fetch('https://internal/__internal/reset-event', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: rawBody
+        });
+        const doData = await doResp.json().catch(() => ({ ok: doResp.ok }));
+
+        return attachCors(
+          jsonResponse(
+            {
+              ok: true,
+              d1: d1Data,
+              durable_object: doData
+            },
+            200
+          ),
+          corsHeaders
+        );
+      }
+
       let response;
       if (env.DB) {
         const db = createD1Adapter(env.DB);

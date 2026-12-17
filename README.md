@@ -64,19 +64,28 @@
 
 ## 進階設定（Resend 寄信、管理端金鑰與 D1 切換）
 
-### 1. 設定 Resend 寄信金鑰與管理端金鑰
+### 1. 設定 Worker Secrets（Discord OAuth2、Resend 寄信與管理端金鑰）
 
 ```bash
 cd worker
+npx wrangler secret put DISCORD_CLIENT_SECRET
+npx wrangler secret put DISCORD_BOT_TOKEN
 npx wrangler secret put RESEND_API_KEY
 npx wrangler secret put ADMIN_API_KEY
 ```
 
+> 非機密設定（`DISCORD_CLIENT_ID`、`DISCORD_REDIRECT_URI`、`DISCORD_GUILD_IDS`、`DISCORD_JOINED_BEFORE`、`FRONTEND_URL`）已配置於 `worker/wrangler.toml` 的 `[vars]` 區塊，程式碼內不寫死任何金鑰或群組 ID。
+
 ### 2. 管理端 API（需帶入 Header：`X-Admin-Key: <ADMIN_API_KEY>`）
 
-- 切換活動狀態／設定鎖定期與派信時間：`PATCH /api/admin/events/:eventId`
+- 重置指定活動測試資料（同時清除 D1 與 Durable Object 的抽獎紀錄、派信佇列、好運值、抽獎券並還原獎品庫存）：`POST /api/admin/reset-event`
   ```json
-  { "status": "OPEN", "dispatch_lock_at": 1798804500, "dispatch_at": 1798804800 }
+  { "event_id": "xmas_2026", "force": false }
+  ```
+  > 若已超過正式開抽時間（`draw_start_at`），未帶入 `"force": true` 將回傳 `409 Conflict` 防止誤刪正式資料。
+- 切換活動狀態／調整時間窗與派信時間：`PATCH /api/admin/events/:eventId`
+  ```json
+  { "status": "OPEN", "draw_start_at": 1798041600, "draw_end_at": 1798127999, "dispatch_lock_at": 1798170900, "dispatch_at": 1798171200 }
   ```
 - 新增 16 字直播抽獎券序號：`POST /api/admin/ticket-codes`
   ```json
@@ -84,7 +93,7 @@ npx wrangler secret put ADMIN_API_KEY
   ```
 - 批次匯入限量獎品序號：`POST /api/admin/prize-codes`
   ```json
-  { "prize_id": "xmas26_ssr_nitro", "codes": ["CODE-A", "CODE-B"] }
+  { "prize_id": "xmas26_sr_point_card_300", "codes": ["CODE-A", "CODE-B"] }
   ```
 - 手動觸發一批冷卻期派信：`POST /api/admin/dispatch-now`
 - 查看營運統計：`GET /api/admin/stats`

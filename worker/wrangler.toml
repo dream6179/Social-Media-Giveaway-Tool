@@ -4,11 +4,18 @@ compatibility_date = "2025-04-01"
 workers_dev = true
 
 [vars]
+FRONTEND_URL = "https://festive-gacha.pages.dev"
 MAIL_FROM = "節慶活動派獎中心 <santa@mail.x778888778.com>"
 MAIL_REPLY_TO = "x778888778@gmail.com"
 SUPPORT_EMAIL = "x778888778@gmail.com"
 
-# SQLite-backed Durable Object (atomic single-writer SQLite engine — runs immediately without D1 token scope)
+# Discord OAuth2 public config (secrets DISCORD_CLIENT_SECRET & DISCORD_BOT_TOKEN MUST be set via `wrangler secret put`)
+DISCORD_CLIENT_ID = "1194833583823663177"
+DISCORD_REDIRECT_URI = "https://festive-gacha-api.zhtttttt.workers.dev/api/auth/discord/callback"
+DISCORD_GUILD_IDS = "1022940604461756546,1404112164343779358"
+DISCORD_JOINED_BEFORE = "2026-12-20T23:59:59+08:00"
+
+# SQLite-backed Durable Object (atomic single-writer SQLite engine)
 [durable_objects]
 bindings = [
   { name = "GACHA_STORE", class_name = "GachaStoreDO" }
@@ -18,8 +25,8 @@ bindings = [
 tag = "v1"
 new_sqlite_classes = ["GachaStoreDO"]
 
-# Optional: If your Cloudflare API token includes D1:Edit permission, you can bind a D1 database below
-# and the Worker will automatically use D1 via src/db.js:
+# Optional: Bind a Cloudflare D1 database here if D1:Edit permission is enabled.
+# When both DB and GACHA_STORE are bound, POST /api/admin/reset-event resets both automatically.
 # [[d1_databases]]
 # binding = "DB"
 # database_name = "festive-gacha-db"

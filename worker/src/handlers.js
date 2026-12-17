@@ -15,11 +15,23 @@ import {
   LUCK_MAX,
   getLuckMultiplier,
   getEventPrizesWithStock,
+  resolveEventRuntimeStatus,
   ensureAutoRefillForOpenEvents,
   isEventInDispatchLock,
   getUserDispatchLockInfo,
+  resetEventTestData,
   performGachaDraw
 } from './gacha.js';
+import {
+  getDiscordConfig,
+  isDiscordOAuthEnabled,
+  isDiscordOAuthFullyConfigured,
+  sanitizeReturnTo,
+  buildDiscordAuthorizeUrl,
+  exchangeDiscordCode,
+  fetchDiscordUser,
+  verifyDiscordGuildMembership
+} from './discord.js';
 import { dispatchPendingEmails } from './email.js';
 
 export function jsonResponse(data, status = 200, extraHeaders = {}) {
@@ -122,6 +134,9 @@ async function buildUserProfilePayload(db, user, now, supportEmail) {
     user: {
       id: user.id,
       dc_id: user.dc_id,
+      dc_username: user.dc_username || null,
+      dc_avatar: user.dc_avatar || null,
+      dc_verified: Boolean(user.dc_verified_guild_id),
       masked_email: maskEmail(user.email),
       created_at: Number(user.created_at)
     },
@@ -147,11 +162,43 @@ async function buildUserProfilePayload(db, user, now, supportEmail) {
   };
 }
 
-export async function handleApiRequest(request, env, db) {
+function serializeEvent(ev, dispatchLocked, now) {
+  const runtime = resolveEventRuntimeStatus(ev, now);
+  return {
+    id: ev.id,
+    name: ev.name,
+    pool_category: ev.pool_category,
+    theme_key: ev.theme_key,
+    status: runtime.effectiveStatus,
+    raw_status: ev.status,
+    phase: runtime.phase,
+    draw_open: runtime.drawOpen,
+    auto_refill_cap: Number(ev.auto_refill_cap || 0),
+    draw_start_at: ev.draw_start_at != null ? Number(ev.draw_start_at) : null,
+    draw_end_at: ev.draw_end_at != null ? Number(ev.draw_end_at) : null,
+    dispatch_lock_at: ev.dispatch_lock_at != null ? Number(ev.dispatch_lock_at) : null,
+    dispatch_at: ev.dispatch_at != null ? Number(ev.dispatch_at) : null,
+    dispatch_locked: dispatchLocked,
+    sort_order: Number(ev.sort_order || 0)
+  };
+}
+
+function redirectToFrontend(returnTo, hashParams) {
+  const hash = new URLSearchParams(hashParams).toString();
+  return new Response(null, {
+    status: 302,
+    headers: {
+      Location: `${returnTo}/#${hash}`,
+      'Cache-Control': 'no-store'
+    }
+  });
+}
+
+export async function handleApiRequest(request, env, db, options = {}) {
   const url = new URL(request.url);
   const path = url.pathname;
   const method = request.method.toUpperCase();
-  const nowMs = Date.now();
+  const nowMs = options.nowMs !== undefined ? Number(options.nowMs) : Date.now();
   const now = Math.floor(nowMs / 1000);
   const supportEmail = getSupportEmail(env);
 
@@ -169,23 +216,14 @@ export async function handleApiRequest(request, env, db) {
     const resultEvents = [];
     for (const ev of events) {
       const dispatchLocked = await isEventInDispatchLock(db, ev, now);
-      resultEvents.push({
-        id: ev.id,
-        name: ev.name,
-        pool_category: ev.pool_category,
-        theme_key: ev.theme_key,
-        status: ev.status,
-        auto_refill_cap: Number(ev.auto_refill_cap || 0),
-        dispatch_lock_at: ev.dispatch_lock_at ? Number(ev.dispatch_lock_at) : null,
-        dispatch_at: ev.dispatch_at ? Number(ev.dispatch_at) : null,
-        dispatch_locked: dispatchLocked,
-        sort_order: Number(ev.sort_order || 0)
-      });
+      resultEvents.push(serializeEvent(ev, dispatchLocked, now));
     }
     return jsonResponse({
       serverTime: now,
       serverTimeMs: nowMs,
       supportEmail,
+      discord_oauth_enabled: isDiscordOAuthEnabled(env),
+      discord_oauth_required: isDiscordOAuthFullyConfigured(env),
       events: resultEvents
     });
   }
@@ -199,7 +237,6 @@ export async function handleApiRequest(request, env, db) {
       return jsonResponse({ error: '找不到指定的活動卡池' }, 404);
     }
 
-    // Optional auth to compute personalized luck_probability
     let luckPoints = 0;
     const maybeUser = await authenticateRequest(request, env, db);
     if (maybeUser) {
@@ -215,23 +252,215 @@ export async function handleApiRequest(request, env, db) {
 
     return jsonResponse({
       serverTime: now,
-      event: {
-        id: event.id,
-        name: event.name,
-        pool_category: event.pool_category,
-        theme_key: event.theme_key,
-        status: event.status,
-        auto_refill_cap: Number(event.auto_refill_cap || 0),
-        dispatch_lock_at: event.dispatch_lock_at ? Number(event.dispatch_lock_at) : null,
-        dispatch_at: event.dispatch_at ? Number(event.dispatch_at) : null,
-        dispatch_locked: dispatchLocked
-      },
+      event: serializeEvent(event, dispatchLocked, now),
       prizes
     });
   }
 
+  // 3b. GET /api/auth/discord/login — redirect user to Discord OAuth2 (scope: identify only)
+  if (method === 'GET' && path === '/api/auth/discord/login') {
+    if (!isDiscordOAuthEnabled(env)) {
+      return jsonResponse({ error: 'Discord OAuth2 尚未設定 DISCORD_CLIENT_ID 或 DISCORD_REDIRECT_URI' }, 503);
+    }
+
+    const returnTo = sanitizeReturnTo(url.searchParams.get('return_to'), env);
+    const stateToken = await signJwt(
+      {
+        purpose: 'discord_oauth_state',
+        nonce: crypto.randomUUID(),
+        return_to: returnTo
+      },
+      getJwtSecret(env),
+      60 * 10
+    );
+
+    const authorizeUrl = buildDiscordAuthorizeUrl(env, stateToken);
+    return new Response(null, {
+      status: 302,
+      headers: {
+        Location: authorizeUrl,
+        'Cache-Control': 'no-store'
+      }
+    });
+  }
+
+  // 3c. GET /api/auth/discord/callback — exchange code, verify guild membership & joined_at, redirect to frontend
+  if (method === 'GET' && path === '/api/auth/discord/callback') {
+    const cfg = getDiscordConfig(env);
+    const rawState = url.searchParams.get('state') || '';
+    const statePayload = await verifyJwt(rawState, getJwtSecret(env));
+    const returnTo =
+      statePayload && statePayload.purpose === 'discord_oauth_state'
+        ? sanitizeReturnTo(statePayload.return_to, env)
+        : cfg.frontendUrl;
+
+    if (!statePayload || statePayload.purpose !== 'discord_oauth_state') {
+      return redirectToFrontend(returnTo, { discord_error: 'Discord 授權驗證已逾時或無效，請重新登入' });
+    }
+
+    const oauthError = url.searchParams.get('error');
+    const code = url.searchParams.get('code');
+    if (oauthError || !code) {
+      return redirectToFrontend(returnTo, { discord_error: '已取消 Discord 授權登入' });
+    }
+
+    if (!isDiscordOAuthFullyConfigured(env)) {
+      return redirectToFrontend(returnTo, {
+        discord_error: '伺服器尚未完成 Discord OAuth2 金鑰設定，請聯繫管理員'
+      });
+    }
+
+    let discordUser;
+    try {
+      const tokenData = await exchangeDiscordCode(env, code);
+      if (!tokenData || !tokenData.access_token) {
+        return redirectToFrontend(returnTo, { discord_error: '無法取得 Discord 授權憑證，請重新登入' });
+      }
+      discordUser = await fetchDiscordUser(tokenData.access_token);
+    } catch (err) {
+      console.error('[Discord OAuth Callback] Exchange/user error:', err);
+      return redirectToFrontend(returnTo, { discord_error: '與 Discord 驗證連線失敗，請稍後再試' });
+    }
+
+    const discordUserId = String(discordUser?.id || '').trim();
+    if (!discordUserId) {
+      return redirectToFrontend(returnTo, { discord_error: '無法讀取你的 Discord 使用者 ID' });
+    }
+
+    // Verify membership across allowed guilds & joined_at threshold
+    const membership = await verifyDiscordGuildMembership(env, discordUserId);
+    if (!membership.ok) {
+      return redirectToFrontend(returnTo, { discord_error: membership.message });
+    }
+
+    const displayName =
+      membership.nick ||
+      discordUser.global_name ||
+      discordUser.username ||
+      discordUserId;
+    const avatarUrl = discordUser.avatar
+      ? `https://cdn.discordapp.com/avatars/${discordUserId}/${discordUser.avatar}.png`
+      : null;
+
+    // Check if this Discord user is already bound to an account
+    const existingUser = await db.first(`SELECT * FROM users WHERE dc_id = ? LIMIT 1`, [discordUserId]);
+    if (existingUser) {
+      await db.run(
+        `UPDATE users
+         SET dc_username = ?, dc_avatar = ?, dc_verified_guild_id = ?, dc_joined_at = ?, updated_at = ?
+         WHERE id = ?`,
+        [displayName, avatarUrl, membership.guildId, membership.joinedAt, now, existingUser.id]
+      );
+      await ensureAutoRefillForOpenEvents(db, existingUser.id, now);
+      const sessionToken = await signJwt({ sub: existingUser.id, dc_id: existingUser.dc_id }, getJwtSecret(env));
+      return redirectToFrontend(returnTo, { discord_token: sessionToken });
+    }
+
+    // Verified new member -> issue 15-min bind token to complete email + password binding
+    const bindToken = await signJwt(
+      {
+        purpose: 'discord_bind',
+        dc_id: discordUserId,
+        dc_username: displayName,
+        dc_avatar: avatarUrl,
+        dc_verified_guild_id: membership.guildId,
+        dc_joined_at: membership.joinedAt
+      },
+      getJwtSecret(env),
+      60 * 15
+    );
+
+    return redirectToFrontend(returnTo, {
+      discord_bind: bindToken,
+      dc_id: discordUserId,
+      dc_name: displayName
+    });
+  }
+
+  // 3d. POST /api/auth/discord/complete — complete email + custom password binding after Discord guild verification
+  if (method === 'POST' && path === '/api/auth/discord/complete') {
+    const body = await readJsonBody(request);
+    if (!body) return jsonResponse({ error: '請提供正確的 JSON 格式' }, 400);
+
+    const bindToken = String(body.bind_token || '').trim();
+    const email = String(body.email || '').trim().toLowerCase();
+    const password = String(body.password || '');
+
+    const bindPayload = await verifyJwt(bindToken, getJwtSecret(env));
+    if (!bindPayload || bindPayload.purpose !== 'discord_bind' || !bindPayload.dc_id) {
+      return jsonResponse({ error: 'Discord 綁定憑證已逾時或無效，請重新使用 Discord 登入' }, 401);
+    }
+
+    if (!isValidEmail(email)) {
+      return jsonResponse({ error: '請輸入有效的收件用電子信箱' }, 400);
+    }
+    if (password.length < 6 || password.length > 128) {
+      return jsonResponse({ error: '自訂密碼長度須介於 6 至 128 字元之間' }, 400);
+    }
+
+    const dcId = String(bindPayload.dc_id).trim();
+    const normalizedEmail = normalizeEmail(email);
+
+    const dupDc = await db.first(`SELECT id FROM users WHERE LOWER(dc_id) = LOWER(?)`, [dcId]);
+    if (dupDc) {
+      return jsonResponse({ error: '此 Discord 帳號已完成綁定，請直接使用 Discord 登入' }, 409);
+    }
+
+    const dupEmail = await db.first(
+      `SELECT id FROM users WHERE email = ? OR normalized_email = ?`,
+      [email, normalizedEmail]
+    );
+    if (dupEmail) {
+      return jsonResponse({ error: '此信箱（或其 Gmail 別名）已註冊過帳號，為維護抽獎公平禁止重複綁定' }, 409);
+    }
+
+    const { hash, salt } = await hashPassword(password);
+    const userId = crypto.randomUUID();
+
+    try {
+      await db.run(
+        `INSERT INTO users (
+           id, dc_id, dc_username, dc_avatar, dc_verified_guild_id, dc_joined_at,
+           email, normalized_email, password_hash, password_salt, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          userId,
+          dcId,
+          bindPayload.dc_username || null,
+          bindPayload.dc_avatar || null,
+          bindPayload.dc_verified_guild_id || null,
+          bindPayload.dc_joined_at || null,
+          email,
+          normalizedEmail,
+          hash,
+          salt,
+          now,
+          now
+        ]
+      );
+    } catch {
+      return jsonResponse({ error: '帳號或信箱已被使用，請直接登入' }, 409);
+    }
+
+    const user = await db.first(`SELECT * FROM users WHERE id = ?`, [userId]);
+    const token = await signJwt({ sub: userId, dc_id: dcId }, getJwtSecret(env));
+    const profile = await buildUserProfilePayload(db, user, now, supportEmail);
+
+    return jsonResponse({ token, message: 'Discord 資格驗證與信箱綁定完成！', ...profile }, 201);
+  }
+
   // 4. POST /api/auth/register
   if (method === 'POST' && path === '/api/auth/register') {
+    if (isDiscordOAuthFullyConfigured(env)) {
+      return jsonResponse(
+        {
+          error: '本活動已啟用 Discord 社群資格驗證，請點擊「使用 Discord 帳號登入」完成驗證並綁定信箱！',
+          code: 'DISCORD_OAUTH_REQUIRED'
+        },
+        403
+      );
+    }
+
     const body = await readJsonBody(request);
     if (!body) return jsonResponse({ error: '請提供正確的 JSON 格式' }, 400);
 
@@ -612,7 +841,30 @@ export async function handleApiRequest(request, env, db) {
       return jsonResponse({ error: 'Unauthorized admin request' }, 401);
     }
 
-    // PATCH /api/admin/events/:eventId — update status, dispatch_lock_at, dispatch_at, auto_refill_cap
+    // POST /api/admin/reset-event — wipe test draws, email queue, luck, tickets, and restore prize stock/codes
+    if (method === 'POST' && path === '/api/admin/reset-event') {
+      const body = await readJsonBody(request);
+      if (!body || !body.event_id) {
+        return jsonResponse({ error: '請提供要重置的 event_id（例如 "xmas_2026"）' }, 400);
+      }
+      const eventId = String(body.event_id).trim();
+      const force = body.force === true;
+
+      const result = await resetEventTestData(db, eventId, { force, now });
+      if (!result.ok) {
+        return jsonResponse(
+          {
+            error: result.error,
+            code: result.code || 'RESET_FAILED',
+            draw_start_at: result.draw_start_at ?? null
+          },
+          result.status
+        );
+      }
+      return jsonResponse({ ok: true, ...result.data }, 200);
+    }
+
+    // PATCH /api/admin/events/:eventId — update status, draw window, dispatch_lock_at, dispatch_at, auto_refill_cap
     const adminEventMatch = path.match(/^\/api\/admin\/events\/([^/]+)$/);
     if (method === 'PATCH' && adminEventMatch) {
       const eventId = decodeURIComponent(adminEventMatch[1]);
@@ -623,13 +875,17 @@ export async function handleApiRequest(request, env, db) {
       if (!existing) return jsonResponse({ error: 'Event not found' }, 404);
 
       const nextStatus = body.status ?? existing.status;
+      const nextDrawStartAt = body.draw_start_at !== undefined ? body.draw_start_at : existing.draw_start_at;
+      const nextDrawEndAt = body.draw_end_at !== undefined ? body.draw_end_at : existing.draw_end_at;
       const nextLockAt = body.dispatch_lock_at !== undefined ? body.dispatch_lock_at : existing.dispatch_lock_at;
       const nextDispatchAt = body.dispatch_at !== undefined ? body.dispatch_at : existing.dispatch_at;
       const nextCap = body.auto_refill_cap !== undefined ? body.auto_refill_cap : existing.auto_refill_cap;
 
       await db.run(
-        `UPDATE events SET status = ?, dispatch_lock_at = ?, dispatch_at = ?, auto_refill_cap = ? WHERE id = ?`,
-        [nextStatus, nextLockAt, nextDispatchAt, nextCap, eventId]
+        `UPDATE events
+         SET status = ?, draw_start_at = ?, draw_end_at = ?, dispatch_lock_at = ?, dispatch_at = ?, auto_refill_cap = ?
+         WHERE id = ?`,
+        [nextStatus, nextDrawStartAt, nextDrawEndAt, nextLockAt, nextDispatchAt, nextCap, eventId]
       );
 
       const updated = await db.first(`SELECT * FROM events WHERE id = ?`, [eventId]);

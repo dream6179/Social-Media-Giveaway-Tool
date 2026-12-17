@@ -9,6 +9,8 @@ CREATE TABLE IF NOT EXISTS events (
   theme_key TEXT NOT NULL,              -- 例: 'christmas_beige', 'nye_beige'
   status TEXT NOT NULL DEFAULT 'LOCKED',-- 'OPEN', 'LOCKED', 'COOLDOWN', 'ENDED'
   auto_refill_cap INTEGER DEFAULT 1,    -- 自動補充上限 (預設 1)
+  draw_start_at INTEGER,                -- 正式開抽時間 (Unix Timestamp 秒，使用明確 +08:00 換算)
+  draw_end_at INTEGER,                  -- 截止抽卡時間 (Unix Timestamp 秒，使用明確 +08:00 換算)
   dispatch_lock_at INTEGER,             -- 派信鎖定開始時間 (Unix Timestamp 秒)
   dispatch_at INTEGER,                  -- 冷卻期開始派信時間 (Unix Timestamp 秒)
   sort_order INTEGER DEFAULT 0
@@ -18,6 +20,10 @@ CREATE TABLE IF NOT EXISTS events (
 CREATE TABLE IF NOT EXISTS users (
   id TEXT PRIMARY KEY,
   dc_id TEXT NOT NULL UNIQUE,
+  dc_username TEXT,
+  dc_avatar TEXT,
+  dc_verified_guild_id TEXT,
+  dc_joined_at TEXT,
   email TEXT NOT NULL UNIQUE,
   normalized_email TEXT NOT NULL UNIQUE,
   password_hash TEXT NOT NULL,

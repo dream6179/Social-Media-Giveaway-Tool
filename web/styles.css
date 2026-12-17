@@ -1542,6 +1542,157 @@ body {
   line-height: 1.6;
 }
 
+/* Pre-open 12/24 Countdown & Discord Early Binding Box */
+.preopen-box {
+  margin: 0 0 20px;
+  padding: 18px 20px;
+  border-radius: var(--radius-md);
+  background: linear-gradient(180deg, var(--accent-soft) 0%, var(--bg-page) 100%);
+  border: 1px solid color-mix(in srgb, var(--accent-primary) 26%, var(--border-warm));
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+.preopen-headline {
+  font-family: var(--font-serif);
+  font-size: 1.05rem;
+  font-weight: 700;
+  color: var(--accent-primary);
+}
+
+.preopen-desc {
+  margin: 0;
+  max-width: 520px;
+  font-size: 0.86rem;
+  color: var(--text-secondary);
+  line-height: 1.6;
+}
+
+.preopen-countdown-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 18px;
+  border-radius: 999px;
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  font-size: 0.86rem;
+  color: var(--text-secondary);
+}
+
+.preopen-countdown-pill strong {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 1.02rem;
+  color: var(--accent-secondary);
+}
+
+.preopen-actions {
+  margin-top: 4px;
+}
+
+.preopen-verified {
+  padding: 8px 14px;
+  border-radius: 10px;
+  background-color: #E7F4EB;
+  border: 1px solid #BEDEC7;
+  color: #225B34;
+  font-size: 0.84rem;
+  font-weight: 600;
+}
+
+/* Discord OAuth2 Button & Verified Card */
+.btn-discord {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  padding: 12px 22px;
+  border-radius: 12px;
+  border: none;
+  background-color: #5865F2;
+  color: #FFFFFF;
+  font-family: var(--font-sans);
+  font-size: 0.94rem;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: 0 8px 20px -12px rgba(88, 101, 242, 0.75);
+  transition: background-color 0.2s ease, transform 0.15s ease;
+}
+
+.btn-discord:hover {
+  background-color: #4752C4;
+  transform: translateY(-1px);
+}
+
+.btn-discord:active {
+  transform: scale(0.98);
+}
+
+.discord-oauth-section {
+  margin-bottom: 14px;
+}
+
+.discord-oauth-hint {
+  margin: 8px 0 0;
+  font-size: 0.77rem;
+  color: var(--text-secondary);
+  line-height: 1.5;
+  text-align: center;
+}
+
+.auth-divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 14px 0 2px;
+  color: var(--text-muted);
+  font-size: 0.76rem;
+}
+
+.auth-divider::before,
+.auth-divider::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background-color: var(--border-warm);
+}
+
+.discord-only-notice {
+  padding: 14px;
+  border-radius: var(--radius-sm);
+  background-color: var(--bg-page);
+  border: 1px solid var(--border-warm);
+  font-size: 0.86rem;
+  color: var(--text-primary);
+  line-height: 1.65;
+}
+
+.discord-only-notice p {
+  margin: 0;
+}
+
+.discord-verified-card {
+  padding: 14px;
+  border-radius: var(--radius-sm);
+  background-color: var(--accent-soft);
+  border: 1px solid color-mix(in srgb, var(--accent-primary) 26%, var(--border-warm));
+  margin-bottom: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.discord-verified-pill {
+  font-size: 0.84rem;
+  font-weight: 700;
+  color: var(--accent-primary);
+  margin-bottom: 2px;
+}
+
 /* ==================== Toast & Confetti ==================== */
 .toast-container {
   position: fixed;

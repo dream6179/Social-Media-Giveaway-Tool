@@ -20,7 +20,9 @@ function createTestEnv() {
   return { sqlite, db, env };
 }
 
-async function api(db, env, method, path, { body, token, adminKey } = {}) {
+const IN_XMAS_WINDOW_MS = Date.parse('2026-12-24T12:00:00+08:00');
+
+async function api(db, env, method, path, { body, token, adminKey, nowMs = IN_XMAS_WINDOW_MS } = {}) {
   const headers = new Headers();
   if (body !== undefined) headers.set('Content-Type', 'application/json');
   if (token) headers.set('Authorization', `Bearer ${token}`);
@@ -31,9 +33,10 @@ async function api(db, env, method, path, { body, token, adminKey } = {}) {
     headers,
     body: body !== undefined ? JSON.stringify(body) : undefined
   });
-  const res = await handleApiRequest(req, env, db);
-  const json = await res.json();
-  return { status: res.status, json };
+  const res = await handleApiRequest(req, env, db, { nowMs });
+  const contentType = res.headers.get('Content-Type') || '';
+  const json = contentType.includes('application/json') ? await res.json() : null;
+  return { status: res.status, headers: res.headers, json };
 }
 
 test('auth utilities: email normalization, masking, and 16-char code formatting', () => {
@@ -49,7 +52,7 @@ test('end-to-end gacha platform workflow: init, lazy auth, anti-smurf, redeem, d
   const { db, env } = createTestEnv();
   await ensureInitialized(db);
 
-  // 1. /api/time and /api/init
+  // 1. /api/time and /api/init (tested during 2026-12-24 Taiwan time window)
   const timeRes = await api(db, env, 'GET', '/api/time');
   assert.equal(timeRes.status, 200);
   assert.ok(timeRes.json.serverTime > 1700000000);
@@ -181,7 +184,7 @@ test('end-to-end gacha platform workflow: init, lazy auth, anti-smurf, redeem, d
   assert.equal(goodPatch.json.user.masked_email, 'win***@example.com');
 
   // 9. Enter dispatch lock window -> PATCH /api/me/email must return 423 Locked!
-  const now = Math.floor(Date.now() / 1000);
+  const now = Math.floor(IN_XMAS_WINDOW_MS / 1000);
   const adminLock = await api(db, env, 'PATCH', '/api/admin/events/xmas_2026', {
     adminKey: env.ADMIN_API_KEY,
     body: { status: 'COOLDOWN', dispatch_lock_at: now - 60, dispatch_at: now + 240 }
@@ -335,5 +338,274 @@ test('PATCH /api/me/profile supports updating Discord ID, email, and password wi
   });
   assert.equal(newLogin.status, 200);
 });
+
+test('Taiwan time (+08:00) 2026-12-24 draw window: locked before 12/24, open on 12/24, cooldown after 12/24', async () => {
+  const { db, env } = createTestEnv();
+  await ensureInitialized(db);
+
+  const preOpenMs = Date.parse('2026-12-23T23:59:59+08:00');
+  const exactOpenMs = Date.parse('2026-12-24T00:00:00+08:00');
+  const exactLastSecMs = Date.parse('2026-12-24T23:59:59+08:00');
+  const postCloseMs = Date.parse('2026-12-25T00:00:00+08:00');
+
+  // 1. Before 12/24 00:00+08:00 -> UPCOMING, draw blocked, registration/binding & ticket refill allowed!
+  const initPre = await api(db, env, 'GET', '/api/init', { nowMs: preOpenMs });
+  assert.equal(initPre.json.events[0].status, 'UPCOMING');
+  assert.equal(initPre.json.events[0].draw_open, false);
+
+  const reg = await api(db, env, 'POST', '/api/auth/register', {
+    nowMs: preOpenMs,
+    body: { dc_id: 'early_bird', email: 'early@example.com', password: 'Password123!' }
+  });
+  assert.equal(reg.status, 201);
+  assert.equal(reg.json.pool_states.festival.tickets, 1);
+
+  const preDraw = await api(db, env, 'POST', '/api/events/xmas_2026/draw', {
+    token: reg.json.token,
+    nowMs: preOpenMs
+  });
+  assert.equal(preDraw.status, 403);
+
+  // 2. Exact 2026-12-24T00:00:00+08:00 -> OPEN and draw succeeds!
+  const initOpen = await api(db, env, 'GET', '/api/init', { nowMs: exactOpenMs });
+  assert.equal(initOpen.json.events[0].status, 'OPEN');
+  assert.equal(initOpen.json.events[0].draw_open, true);
+
+  const drawAtOpen = await api(db, env, 'POST', '/api/events/xmas_2026/draw', {
+    token: reg.json.token,
+    nowMs: exactOpenMs
+  });
+  assert.equal(drawAtOpen.status, 200);
+
+  // Give another ticket to test exact last second of 12/24
+  await db.run(`UPDATE user_pool_states SET tickets = 2 WHERE user_id = ?`, [reg.json.user.id]);
+
+  const drawAtLastSec = await api(db, env, 'POST', '/api/events/xmas_2026/draw', {
+    token: reg.json.token,
+    nowMs: exactLastSecMs
+  });
+  assert.equal(drawAtLastSec.status, 200);
+
+  // 3. 2026-12-25T00:00:00+08:00 -> COOLDOWN, draw blocked!
+  const initPost = await api(db, env, 'GET', '/api/init', { nowMs: postCloseMs });
+  assert.equal(initPost.json.events[0].status, 'COOLDOWN');
+  assert.equal(initPost.json.events[0].draw_open, false);
+
+  const drawAfterClose = await api(db, env, 'POST', '/api/events/xmas_2026/draw', {
+    token: reg.json.token,
+    nowMs: postCloseMs
+  });
+  assert.equal(drawAfterClose.status, 403);
+});
+
+test('POST /api/admin/reset-event wipes test draws/queue/luck/tickets, restores stock, and requires force:true after official start', async () => {
+  const { db, env } = createTestEnv();
+  await ensureInitialized(db);
+
+  const preOpenMs = Date.parse('2026-12-20T12:00:00+08:00');
+  const afterStartMs = Date.parse('2026-12-24T01:00:00+08:00');
+
+  // Create test user, redeem code, and draw limited prize
+  const reg = await api(db, env, 'POST', '/api/auth/register', {
+    nowMs: afterStartMs,
+    body: { dc_id: 'qa_tester', email: 'qa@example.com', password: 'Password123!' }
+  });
+  const token = reg.json.token;
+
+  await api(db, env, 'POST', '/api/tickets/redeem', {
+    token,
+    nowMs: afterStartMs,
+    body: { code: 'XMAS-2026-LIVE-GIFT' }
+  });
+  // Force SSR draw so limited prize stock drops to 0
+  await db.run(`UPDATE prizes SET base_weight = 100000 WHERE id = 'xmas26_ssr_toshiba_microwave'`);
+  await api(db, env, 'POST', '/api/events/xmas_2026/draw', { token, nowMs: afterStartMs });
+  await api(db, env, 'POST', '/api/events/xmas_2026/draw', { token, nowMs: afterStartMs });
+
+  const poolBeforeReset = await api(db, env, 'GET', '/api/events/xmas_2026/pool', { nowMs: afterStartMs });
+  const mwBefore = poolBeforeReset.json.prizes.find((p) => p.id === 'xmas26_ssr_toshiba_microwave');
+  assert.equal(mwBefore.remaining_stock, 0);
+
+  // 1. Unauthorized without admin key
+  const unauth = await api(db, env, 'POST', '/api/admin/reset-event', {
+    nowMs: preOpenMs,
+    body: { event_id: 'xmas_2026' }
+  });
+  assert.equal(unauth.status, 401);
+
+  // 2. After official start WITHOUT force: true -> 409 Conflict!
+  const blockedReset = await api(db, env, 'POST', '/api/admin/reset-event', {
+    adminKey: env.ADMIN_API_KEY,
+    nowMs: afterStartMs,
+    body: { event_id: 'xmas_2026' }
+  });
+  assert.equal(blockedReset.status, 409);
+  assert.equal(blockedReset.json.code, 'RESET_REQUIRES_FORCE');
+
+  // 3. Before official start WITHOUT force -> succeeds!
+  const preReset = await api(db, env, 'POST', '/api/admin/reset-event', {
+    adminKey: env.ADMIN_API_KEY,
+    nowMs: preOpenMs,
+    body: { event_id: 'xmas_2026' }
+  });
+  assert.equal(preReset.status, 200);
+  assert.equal(preReset.json.ok, true);
+  assert.equal(preReset.json.draws_deleted, 2);
+
+  // Verify stock restored to 1, draws empty, pool states cleared, redemptions cleared
+  const poolAfterReset = await api(db, env, 'GET', '/api/events/xmas_2026/pool', { nowMs: preOpenMs });
+  const mwAfter = poolAfterReset.json.prizes.find((p) => p.id === 'xmas26_ssr_toshiba_microwave');
+  assert.equal(mwAfter.remaining_stock, 1);
+
+  const drawsLeft = await db.first(`SELECT COUNT(*) AS cnt FROM draws WHERE event_id = 'xmas_2026'`);
+  assert.equal(Number(drawsLeft.cnt), 0);
+  const statesLeft = await db.first(`SELECT COUNT(*) AS cnt FROM user_pool_states WHERE pool_category = 'festival'`);
+  assert.equal(Number(statesLeft.cnt), 0);
+
+  // 4. After official start WITH force: true -> succeeds!
+  const forcedReset = await api(db, env, 'POST', '/api/admin/reset-event', {
+    adminKey: env.ADMIN_API_KEY,
+    nowMs: afterStartMs,
+    body: { event_id: 'xmas_2026', force: true }
+  });
+  assert.equal(forcedReset.status, 200);
+  assert.equal(forcedReset.json.forced, true);
+});
+
+test('Discord OAuth2 login, dual-guild membership & joined_at threshold verification, and binding flow', async () => {
+  const { db, env } = createTestEnv();
+  await ensureInitialized(db);
+
+  const discordEnv = {
+    ...env,
+    FRONTEND_URL: 'https://festive-gacha.pages.dev',
+    DISCORD_CLIENT_ID: '1194833583823663177',
+    DISCORD_CLIENT_SECRET: 'mock-discord-secret',
+    DISCORD_BOT_TOKEN: 'mock-discord-bot-token',
+    DISCORD_REDIRECT_URI: 'https://festive-gacha-api.zhtttttt.workers.dev/api/auth/discord/callback',
+    DISCORD_GUILD_IDS: '1022940604461756546,1404112164343779358',
+    DISCORD_JOINED_BEFORE: '2026-12-20T23:59:59+08:00'
+  };
+
+  const preOpenMs = Date.parse('2026-12-18T10:00:00+08:00');
+
+  // 1. Direct manual register blocked when Discord OAuth2 is active
+  const directReg = await api(db, discordEnv, 'POST', '/api/auth/register', {
+    nowMs: preOpenMs,
+    body: { dc_id: 'bypass_user', email: 'bypass@example.com', password: 'Password123!' }
+  });
+  assert.equal(directReg.status, 403);
+
+  // 2. GET /api/auth/discord/login redirects to Discord with scope=identify ONLY
+  const loginRedirect = await api(db, discordEnv, 'GET', '/api/auth/discord/login', { nowMs: preOpenMs });
+  assert.equal(loginRedirect.status, 302);
+  const authUrl = new URL(loginRedirect.headers.get('Location'));
+  assert.equal(authUrl.origin, 'https://discord.com');
+  assert.equal(authUrl.searchParams.get('client_id'), '1194833583823663177');
+  assert.equal(authUrl.searchParams.get('scope'), 'identify');
+  const validState = authUrl.searchParams.get('state');
+  assert.ok(validState);
+
+  const origFetch = globalThis.fetch;
+  let mockScenario = 'NOT_IN_GUILD';
+
+  globalThis.fetch = async (url) => {
+    const s = String(url);
+    if (s.endsWith('/oauth2/token')) {
+      return new Response(JSON.stringify({ access_token: 'mock-access-token' }), { status: 200 });
+    }
+    if (s.endsWith('/users/@me')) {
+      return new Response(
+        JSON.stringify({ id: '998877665544332211', username: 'festive_fan', global_name: '聖誕小精靈' }),
+        { status: 200 }
+      );
+    }
+    if (s.includes('/guilds/1022940604461756546/members/998877665544332211')) {
+      if (mockScenario === 'TOO_LATE') {
+        return new Response(JSON.stringify({ joined_at: '2026-12-21T00:00:01+08:00' }), { status: 200 });
+      }
+      return new Response('Not Found', { status: 404 });
+    }
+    if (s.includes('/guilds/1404112164343779358/members/998877665544332211')) {
+      if (mockScenario === 'QUALIFIED_SECOND_GUILD') {
+        return new Response(JSON.stringify({ joined_at: '2026-12-10T08:00:00+08:00', nick: '跨年小精靈' }), {
+          status: 200
+        });
+      }
+      return new Response('Not Found', { status: 404 });
+    }
+    return new Response('Unexpected URL', { status: 500 });
+  };
+
+  try {
+    // Case A: Not in either guild -> rejected with exact message
+    mockScenario = 'NOT_IN_GUILD';
+    const cbNotInGuild = await api(
+      db,
+      discordEnv,
+      'GET',
+      `/api/auth/discord/callback?code=abc&state=${encodeURIComponent(validState)}`,
+      { nowMs: preOpenMs }
+    );
+    assert.equal(cbNotInGuild.status, 302);
+    const hashA = new URLSearchParams(new URL(cbNotInGuild.headers.get('Location')).hash.slice(1));
+    assert.equal(hashA.get('discord_error'), '僅限指定 Discord 社群成員參加');
+
+    // Case B: Found in guild 1, but joined_at after threshold -> rejected with exact message
+    mockScenario = 'TOO_LATE';
+    const cbTooLate = await api(
+      db,
+      discordEnv,
+      'GET',
+      `/api/auth/discord/callback?code=abc&state=${encodeURIComponent(validState)}`,
+      { nowMs: preOpenMs }
+    );
+    assert.equal(cbTooLate.status, 302);
+    const hashB = new URLSearchParams(new URL(cbTooLate.headers.get('Location')).hash.slice(1));
+    assert.equal(hashB.get('discord_error'), '入群時間未達活動門檻');
+
+    // Case C: Qualified in second guild -> returns bind token for email/password binding
+    mockScenario = 'QUALIFIED_SECOND_GUILD';
+    const cbOk = await api(
+      db,
+      discordEnv,
+      'GET',
+      `/api/auth/discord/callback?code=abc&state=${encodeURIComponent(validState)}`,
+      { nowMs: preOpenMs }
+    );
+    assert.equal(cbOk.status, 302);
+    const hashC = new URLSearchParams(new URL(cbOk.headers.get('Location')).hash.slice(1));
+    const bindToken = hashC.get('discord_bind');
+    assert.ok(bindToken);
+    assert.equal(hashC.get('dc_id'), '998877665544332211');
+    assert.equal(hashC.get('dc_name'), '跨年小精靈');
+
+    // Case D: Complete binding before 12/24 -> creates account & refills initial ticket
+    const completeRes = await api(db, discordEnv, 'POST', '/api/auth/discord/complete', {
+      nowMs: preOpenMs,
+      body: { bind_token: bindToken, email: 'member.real@gmail.com', password: 'MySecretPassword!' }
+    });
+    assert.equal(completeRes.status, 201);
+    assert.equal(completeRes.json.user.dc_id, '998877665544332211');
+    assert.equal(completeRes.json.user.dc_username, '跨年小精靈');
+    assert.equal(completeRes.json.pool_states.festival.tickets, 1);
+
+    // Case E: Already bound user returns via Discord OAuth2 -> directly logs in with session token!
+    const cbReturning = await api(
+      db,
+      discordEnv,
+      'GET',
+      `/api/auth/discord/callback?code=abc&state=${encodeURIComponent(validState)}`,
+      { nowMs: preOpenMs }
+    );
+    assert.equal(cbReturning.status, 302);
+    const hashE = new URLSearchParams(new URL(cbReturning.headers.get('Location')).hash.slice(1));
+    assert.ok(hashE.get('discord_token'));
+    assert.equal(hashE.get('discord_bind'), null);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
 
 
