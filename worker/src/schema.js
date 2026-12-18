@@ -1,14 +1,15 @@
 // Canonical SQLite schema & festive initial seed (mirrors migrations/0001_init.sql)
 
-// Explicit Taiwan Time (UTC+8) timestamps for 2026 Christmas draw window & post-12/25 cooldown dispatch
-export const XMAS_2026_DRAW_START_ISO = '2026-12-24T00:00:00+08:00';
-export const XMAS_2026_DRAW_END_ISO = '2026-12-24T23:59:59+08:00';
-export const XMAS_2026_DISPATCH_ISO = '2026-12-25T12:00:00+08:00';
+// Explicit Taiwan Time (UTC+8) timestamps for 2026 Christmas draw window, profile lock, & Resend batch dispatch
+export const XMAS_2026_DRAW_START_ISO = '2026-12-24T22:00:00+08:00';
+export const XMAS_2026_DRAW_END_ISO = '2026-12-25T23:59:59+08:00';
+export const XMAS_2026_PROFILE_LOCK_ISO = '2026-12-26T00:00:00+08:00';
+export const XMAS_2026_DISPATCH_ISO = '2026-12-26T00:15:00+08:00';
 
 export const XMAS_2026_DRAW_START_AT = Math.floor(Date.parse(XMAS_2026_DRAW_START_ISO) / 1000);
 export const XMAS_2026_DRAW_END_AT = Math.floor(Date.parse(XMAS_2026_DRAW_END_ISO) / 1000);
+export const XMAS_2026_DISPATCH_LOCK_AT = Math.floor(Date.parse(XMAS_2026_PROFILE_LOCK_ISO) / 1000);
 export const XMAS_2026_DISPATCH_AT = Math.floor(Date.parse(XMAS_2026_DISPATCH_ISO) / 1000);
-export const XMAS_2026_DISPATCH_LOCK_AT = XMAS_2026_DISPATCH_AT - 300;
 
 export const SCHEMA_STATEMENTS = [
   `CREATE TABLE IF NOT EXISTS events (
@@ -91,6 +92,13 @@ export const SCHEMA_STATEMENTS = [
     redeemed_at INTEGER NOT NULL,
     PRIMARY KEY (code, user_id)
   )`,
+  `CREATE TABLE IF NOT EXISTS user_event_ticket_grants (
+    user_id TEXT NOT NULL,
+    event_id TEXT NOT NULL,
+    granted_amount INTEGER NOT NULL DEFAULT 1,
+    granted_at INTEGER NOT NULL,
+    PRIMARY KEY (user_id, event_id)
+  )`,
   `CREATE TABLE IF NOT EXISTS schema_migrations (
     id TEXT PRIMARY KEY,
     applied_at INTEGER NOT NULL
@@ -98,7 +106,8 @@ export const SCHEMA_STATEMENTS = [
   `CREATE INDEX IF NOT EXISTS idx_prizes_event ON prizes(event_id)`,
   `CREATE INDEX IF NOT EXISTS idx_prize_codes_available ON prize_codes(prize_id, status)`,
   `CREATE INDEX IF NOT EXISTS idx_draws_user ON draws(user_id, created_at DESC)`,
-  `CREATE INDEX IF NOT EXISTS idx_draws_pending ON draws(email_status, event_id)`
+  `CREATE INDEX IF NOT EXISTS idx_draws_pending ON draws(email_status, event_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_event_grants_event ON user_event_ticket_grants(event_id)`
 ];
 
 const XMAS_2026_PRIZES = [
@@ -247,6 +256,25 @@ async function applyDataMigrations(db, now) {
     );
     await db.run(`INSERT OR IGNORE INTO schema_migrations (id, applied_at) VALUES (?, ?)`, [migV3, now]);
   }
+
+  const migV4 = '20261218_xmas26_window_v2_and_ticket_grants';
+  const appliedV4 = await db.first(`SELECT 1 AS ok FROM schema_migrations WHERE id = ?`, [migV4]);
+  if (!appliedV4) {
+    await db.run(
+      `UPDATE events
+       SET draw_start_at = ?, draw_end_at = ?, dispatch_lock_at = ?, dispatch_at = ?
+       WHERE id = 'xmas_2026'`,
+      [XMAS_2026_DRAW_START_AT, XMAS_2026_DRAW_END_AT, XMAS_2026_DISPATCH_LOCK_AT, XMAS_2026_DISPATCH_AT]
+    );
+    // Backfill per-event grant records for any user who previously received initial refill
+    await db.run(
+      `INSERT OR IGNORE INTO user_event_ticket_grants (user_id, event_id, granted_amount, granted_at)
+       SELECT user_id, last_refill_event_id, 1, updated_at
+       FROM user_pool_states
+       WHERE last_refill_event_id IS NOT NULL`
+    );
+    await db.run(`INSERT OR IGNORE INTO schema_migrations (id, applied_at) VALUES (?, ?)`, [migV4, now]);
+  }
 }
 
 export async function ensureInitialized(db) {
@@ -349,6 +377,10 @@ export async function ensureInitialized(db) {
   await db.run(
     `INSERT OR IGNORE INTO schema_migrations (id, applied_at) VALUES (?, ?)`,
     ['20261217_xmas26_window_and_discord_oauth', now]
+  );
+  await db.run(
+    `INSERT OR IGNORE INTO schema_migrations (id, applied_at) VALUES (?, ?)`,
+    ['20261218_xmas26_window_v2_and_ticket_grants', now]
   );
 
   // Seed 16-character ticket redemption codes (xxxx-xxxx-xxxx-xxxx)

@@ -1409,11 +1409,30 @@ body {
   margin-bottom: 16px;
 }
 
-/* PWA Install Section inside Settings */
+/* Settings Integrated Redemption & PWA Install Sections */
+.settings-redeem-row,
 .pwa-install-row {
   display: flex;
   flex-direction: column;
   gap: 10px;
+}
+
+.settings-redeem-guest {
+  padding: 12px;
+  border-radius: 10px;
+  background-color: var(--bg-surface);
+  border: 1px dashed var(--border-strong);
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.settings-redeem-guard-text {
+  margin: 0;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--text-secondary);
 }
 
 .pwa-desc {

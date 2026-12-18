@@ -152,8 +152,11 @@ export async function verifyDiscordGuildMembership(env, discordUserId) {
       continue;
     }
 
-    if (resp.status === 404) {
-      // User is not a member of this guild; keep checking the next guild
+    if (resp.status === 404 || resp.status === 403) {
+      if (resp.status === 403) {
+        console.warn(`[Discord] Bot lacks access (403) for guild ${guildId}, continuing to next allowed guild.`);
+      }
+      // User not found or guild inaccessible; continue checking remaining whitelisted guilds
       continue;
     }
 

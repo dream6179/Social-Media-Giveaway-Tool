@@ -97,8 +97,18 @@ CREATE TABLE IF NOT EXISTS ticket_code_redemptions (
   PRIMARY KEY (code, user_id)
 );
 
+-- 9. 活動卡池首次免費抽獎券發放紀錄（每卡池每人固定 1 抽，不跨日自動補券）
+CREATE TABLE IF NOT EXISTS user_event_ticket_grants (
+  user_id TEXT NOT NULL,
+  event_id TEXT NOT NULL,
+  granted_amount INTEGER NOT NULL DEFAULT 1,
+  granted_at INTEGER NOT NULL,
+  PRIMARY KEY (user_id, event_id)
+);
+
 -- 效能索引
 CREATE INDEX IF NOT EXISTS idx_prizes_event ON prizes(event_id);
 CREATE INDEX IF NOT EXISTS idx_prize_codes_available ON prize_codes(prize_id, status);
 CREATE INDEX IF NOT EXISTS idx_draws_user ON draws(user_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_draws_pending ON draws(email_status, event_id);
+CREATE INDEX IF NOT EXISTS idx_event_grants_event ON user_event_ticket_grants(event_id);

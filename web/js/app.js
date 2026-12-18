@@ -398,8 +398,8 @@ function renderThemeAndHero() {
     $('event-subtitle').textContent = '溫暖護眼米色系・免登入自由瀏覽獎池機率，按下抽卡再綁定帳號';
   } else if (ev.status === 'UPCOMING') {
     badge.classList.add('status-cooldown');
-    badge.textContent = '12/24 準時開抽・提前綁定中';
-    $('event-subtitle').textContent = '限定台灣時間 12/24 當天開抽・現在即可提前使用 Discord 登入並綁定收件信箱';
+    badge.textContent = '12/24 22:00 準時開抽・提前綁定中';
+    $('event-subtitle').textContent = '限定台灣時間 12/24 22:00 ～ 12/25 23:59 開抽・現在即可提前使用 Discord 登入並綁定收件信箱';
   } else if (ev.status === 'LOCKED') {
     badge.classList.add('status-locked');
     badge.textContent = '尚未開放';
@@ -407,7 +407,7 @@ function renderThemeAndHero() {
   } else if (ev.status === 'COOLDOWN') {
     badge.classList.add('status-cooldown');
     badge.textContent = '冷卻期派信中';
-    $('event-subtitle').textContent = '本檔期抽卡已於 12/24 23:59:59 結束，系統正準備於 12/25 後統一派信';
+    $('event-subtitle').textContent = '本檔期抽卡已於 12/25 23:59:59 結束，12/26 00:00 鎖定信箱並於 00:15 統一派信';
   } else {
     badge.classList.add('status-locked');
     badge.textContent = '活動已結束';
@@ -442,7 +442,7 @@ function renderThemeAndHero() {
   } else if (ev.status === 'COOLDOWN') {
     $('cooldown-title').textContent = `${ev.name} — 冷卻期等待派信中`;
     $('cooldown-desc').textContent =
-      '本檔期抽卡已於台灣時間 12/24 23:59:59 截止，系統將於 12/25 後統一透過 Resend 寄出中獎通知信與序號，請至下方「我的中獎紀錄」查看狀態。';
+      '本檔期抽卡已於台灣時間 12/25 23:59:59 截止，12/26 00:00 鎖定信箱修改，並於 12/26 00:15 統一透過 Resend 寄出中獎通知信與序號，請至下方「我的中獎紀錄」查看狀態。';
   }
 
   renderCountdown();
@@ -459,7 +459,7 @@ function renderCountdown() {
 
   const now = getSyncedNowSec();
 
-  // Phase A: Before draw_start_at (e.g. before 2026-12-24T00:00:00+08:00)
+  // Phase A: Before draw_start_at (2026-12-24T22:00:00+08:00)
   if (ev.status === 'UPCOMING' && ev.draw_start_at) {
     const remaining = ev.draw_start_at - now;
     if (remaining <= 0 && state.countdownReloadedForEvent !== `${ev.id}:open`) {
@@ -469,13 +469,13 @@ function renderCountdown() {
     }
     const formatted = formatCountdown(remaining);
     strip.classList.remove('hidden');
-    $('countdown-label').textContent = '距離台灣時間 12/24 00:00 開抽倒數';
+    $('countdown-label').textContent = '距離台灣時間 12/24 22:00 開抽倒數';
     $('countdown-value').textContent = formatted;
     if (preopenVal) preopenVal.textContent = formatted;
     return;
   }
 
-  // Phase B: During draw window (12/24 00:00:00 ~ 23:59:59+08:00)
+  // Phase B: During draw window (2026-12-24 22:00:00 ~ 2026-12-25 23:59:59+08:00)
   if (ev.status === 'OPEN' && ev.draw_end_at) {
     const remaining = ev.draw_end_at - now;
     if (remaining <= 0 && state.countdownReloadedForEvent !== `${ev.id}:close`) {
@@ -484,19 +484,19 @@ function renderCountdown() {
       return;
     }
     strip.classList.remove('hidden');
-    $('countdown-label').textContent = '距離 12/24 23:59:59 抽卡截止';
+    $('countdown-label').textContent = '距離 12/25 23:59:59 抽卡截止';
     $('countdown-value').textContent = formatCountdown(remaining);
     return;
   }
 
-  // Phase C: Cooldown / dispatch countdown
+  // Phase C: Cooldown / profile lock (12/26 00:00) / Resend dispatch (12/26 00:15)
   if (ev.dispatch_lock_at && now < ev.dispatch_lock_at) {
     strip.classList.remove('hidden');
-    $('countdown-label').textContent = ev.status === 'LOCKED' ? '預計派信鎖定時間' : '距離派信前 5 分鐘鎖定';
+    $('countdown-label').textContent = ev.status === 'LOCKED' ? '預計派信鎖定時間' : '距離 12/26 00:00 信箱鎖定';
     $('countdown-value').textContent = formatCountdown(ev.dispatch_lock_at - now);
   } else if (ev.dispatch_at && now < ev.dispatch_at) {
     strip.classList.remove('hidden');
-    $('countdown-label').textContent = '派信作業鎖定中・距離批次寄信';
+    $('countdown-label').textContent = '派信鎖定中・距離 12/26 00:15 統一派信';
     $('countdown-value').textContent = formatCountdown(ev.dispatch_at - now);
   } else if (ev.status === 'COOLDOWN') {
     strip.classList.remove('hidden');
@@ -504,6 +504,16 @@ function renderCountdown() {
     $('countdown-value').textContent = '冷卻期自動發信中';
   } else {
     strip.classList.add('hidden');
+  }
+}
+
+function renderSettingsRedeemState() {
+  const isLoggedIn = Boolean(state.user && getAuthToken());
+  const guestBox = $('settings-redeem-guest');
+  const formWrap = $('settings-redeem-form-wrap');
+  if (guestBox && formWrap) {
+    guestBox.classList.toggle('hidden', isLoggedIn);
+    formWrap.classList.toggle('hidden', !isLoggedIn);
   }
 }
 
@@ -518,6 +528,8 @@ function isEffectiveProfileLocked() {
 }
 
 function renderUserMetricsAndLock() {
+  renderSettingsRedeemState();
+
   const ev = getSelectedEvent();
   const poolCategory = ev?.pool_category || 'festival';
   const isUpcoming = ev?.status === 'UPCOMING';
@@ -578,7 +590,7 @@ function renderUserMetricsAndLock() {
 
     const ps = state.poolStates[poolCategory] || { tickets: 0, luck_points: 0, luck_max: 100, luck_multiplier: 1 };
     $('ticket-count').textContent = String(ps.tickets);
-    $('ticket-hint').textContent = ps.tickets > 0 ? '張可用（同卡池通用）' : '已用完，可兌換序號補充';
+    $('ticket-hint').textContent = ps.tickets > 0 ? '張可用（同卡池通用）' : '已用完（可於「設定」兌換序號）';
 
     const luckMax = ps.luck_max || 100;
     const pct = Math.min(100, Math.round((ps.luck_points / luckMax) * 100));
@@ -591,16 +603,16 @@ function renderUserMetricsAndLock() {
     if (!state.isDrawing) {
       if (isUpcoming) {
         drawBtn.disabled = true;
-        $('btn-draw-label').textContent = '12/24 00:00（台灣時間）準時開放抽卡';
+        $('btn-draw-label').textContent = '12/24 22:00（台灣時間）準時開放抽卡';
       } else {
         drawBtn.disabled = ps.tickets <= 0;
         $('btn-draw-label').textContent =
-          ps.tickets > 0 ? '立即抽卡（消耗 1 張抽獎券）' : '抽獎券不足（請先兌換序號）';
+          ps.tickets > 0 ? '立即抽卡（消耗 1 張抽獎券）' : '抽獎券不足（請至「設定」兌換序號）';
       }
     }
   } else {
     $('ticket-count').textContent = '1';
-    $('ticket-hint').textContent = '綁定帳號即可領取 1 張初始券';
+    $('ticket-hint').textContent = '每卡池首次參與贈送 1 張免費券';
     $('luck-bar-fill').style.width = '0%';
     $('luck-progress-bar').setAttribute('aria-valuenow', '0');
     $('luck-points-text').textContent = '0 / 100 點';
@@ -611,7 +623,7 @@ function renderUserMetricsAndLock() {
     if (!state.isDrawing) {
       if (isUpcoming) {
         $('btn-draw').disabled = true;
-        $('btn-draw-label').textContent = '尚未開抽・12/24 00:00（台灣時間）準時開放';
+        $('btn-draw-label').textContent = '尚未開抽・12/24 22:00（台灣時間）準時開放';
       } else {
         $('btn-draw').disabled = false;
         $('btn-draw-label').textContent = '立即抽卡（免費體驗）';
@@ -919,7 +931,7 @@ async function handleDraw() {
   const ev = getSelectedEvent();
   if (!ev || ev.status !== 'OPEN') {
     if (ev && ev.status === 'UPCOMING') {
-      showToast('尚未到台灣時間 12/24 00:00 開抽時間，請先完成 Discord 登入與信箱綁定！', 'info');
+      showToast('尚未到台灣時間 12/24 22:00 開抽時間，請先完成 Discord 登入與信箱綁定！', 'info');
     } else {
       showToast('此活動目前尚未開放抽卡', 'error');
     }
@@ -1133,24 +1145,24 @@ function bindEvents() {
     }
   });
 
-  // Topbar actions
-  $('btn-redeem').addEventListener('click', () => {
-    audioEngine.playSfx('click');
-    if (!requireAuth(() => openModal('modal-redeem'))) return;
-    $('redeem-feedback').classList.add('hidden');
-    openModal('modal-redeem');
-    setTimeout(() => $('redeem-code-input').focus(), 50);
-  });
-
-  $('btn-inline-redeem').addEventListener('click', () => {
-    $('btn-redeem').click();
-  });
-
+  // Topbar actions (Redemption is now consolidated inside Settings #modal-audio)
   $('btn-audio').addEventListener('click', () => {
     audioEngine.playSfx('click');
     renderAudioControls();
     renderPwaInstallState();
+    renderSettingsRedeemState();
+    const fb = $('redeem-feedback');
+    if (fb) fb.className = 'form-error hidden';
     openModal('modal-audio');
+  });
+
+  $('btn-settings-login')?.addEventListener('click', () => {
+    audioEngine.playSfx('click');
+    closeModal('modal-audio');
+    requireAuth(() => {
+      renderSettingsRedeemState();
+      openModal('modal-audio');
+    });
   });
 
   $('btn-pwa-install').addEventListener('click', handlePwaInstallClick);
@@ -1307,6 +1319,13 @@ function bindEvents() {
     e.preventDefault();
     const fb = $('redeem-feedback');
     fb.className = 'form-error hidden';
+
+    if (!state.user || !getAuthToken()) {
+      renderSettingsRedeemState();
+      showToast('請先完成登入後再兌換序號', 'info');
+      return;
+    }
+
     const btn = $('btn-redeem-submit');
     btn.disabled = true;
 
@@ -1315,7 +1334,7 @@ function bindEvents() {
       applyProfilePayload(res);
       audioEngine.playSfx('success');
       fb.className = 'form-success';
-      fb.textContent = res.message || '兌換成功！';
+      fb.textContent = res.message || '兌換成功！已更新剩餘抽獎券數量。';
       $('redeem-code-input').value = '';
       showToast(res.message || '抽獎券已入帳！', 'success');
     } catch (err) {

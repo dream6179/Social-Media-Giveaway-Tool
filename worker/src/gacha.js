@@ -164,18 +164,27 @@ export async function ensureAutoRefillForOpenEvents(db, userId, now) {
 
   for (const ev of activeEvents) {
     const runtime = resolveEventRuntimeStatus(ev, now);
-    // Allow pre-registering users (UPCOMING before draw_start_at) and active users (OPEN) to receive their initial refill
+    // Grant strictly ONCE per (user_id, event_id) for UPCOMING (early binding) or OPEN events — never refills daily!
     if (runtime.effectiveStatus !== 'OPEN' && runtime.effectiveStatus !== 'UPCOMING') {
       continue;
     }
 
-    const cap = Number(ev.auto_refill_cap || 0);
-    if (cap <= 0) continue;
+    const grantAmount = Number(ev.auto_refill_cap || 0);
+    if (grantAmount <= 0) continue;
+
+    // Atomically record first-time grant for this specific event_id
+    const grantRes = await db.run(
+      `INSERT OR IGNORE INTO user_event_ticket_grants (user_id, event_id, granted_amount, granted_at)
+       VALUES (?, ?, ?, ?)`,
+      [userId, ev.id, grantAmount, now]
+    );
+    if (!grantRes || grantRes.changes === 0) {
+      // User already received their one-time free ticket for this event_id
+      continue;
+    }
 
     const existing = await db.first(
-      `SELECT tickets, luck_points, last_refill_event_id
-       FROM user_pool_states
-       WHERE user_id = ? AND pool_category = ?`,
+      `SELECT tickets FROM user_pool_states WHERE user_id = ? AND pool_category = ?`,
       [userId, ev.pool_category]
     );
 
@@ -183,15 +192,15 @@ export async function ensureAutoRefillForOpenEvents(db, userId, now) {
       await db.run(
         `INSERT INTO user_pool_states (user_id, pool_category, tickets, luck_points, last_refill_event_id, updated_at)
          VALUES (?, ?, ?, 0, ?, ?)`,
-        [userId, ev.pool_category, cap, ev.id, now]
+        [userId, ev.pool_category, grantAmount, ev.id, now]
       );
-    } else if (existing.last_refill_event_id !== ev.id) {
-      const nextTickets = Math.max(Number(existing.tickets || 0), cap);
+    } else {
+      // Preserve unused extra tickets from promo codes / prior events in the same pool_category, plus this event's 1 free ticket
       await db.run(
         `UPDATE user_pool_states
-         SET tickets = ?, last_refill_event_id = ?, updated_at = ?
+         SET tickets = tickets + ?, last_refill_event_id = ?, updated_at = ?
          WHERE user_id = ? AND pool_category = ?`,
-        [nextTickets, ev.id, now, userId, ev.pool_category]
+        [grantAmount, ev.id, now, userId, ev.pool_category]
       );
     }
   }
@@ -281,13 +290,19 @@ export async function resetEventTestData(db, eventId, { force = false, now }) {
     [event.id]
   );
 
-  // 3. Clear luck points & ticket states for this event's pool_category
+  // 3. Clear per-event free ticket grant records for this event_id
+  const clearGrants = await db.run(
+    `DELETE FROM user_event_ticket_grants WHERE event_id = ?`,
+    [event.id]
+  );
+
+  // 4. Clear luck points & ticket states for this event's pool_category
   const clearStates = await db.run(
     `DELETE FROM user_pool_states WHERE pool_category = ?`,
     [event.pool_category]
   );
 
-  // 4. Clear test ticket code redemptions & usage counts for this pool_category
+  // 5. Clear test ticket code redemptions & usage counts for this pool_category
   const clearRedemptions = await db.run(
     `DELETE FROM ticket_code_redemptions
      WHERE code IN (SELECT code FROM ticket_codes WHERE pool_category = ?)`,
@@ -308,6 +323,7 @@ export async function resetEventTestData(db, eventId, { force = false, now }) {
       forced: Boolean(force),
       draws_deleted: delDraws.changes ?? 0,
       prize_codes_restored: restoreCodes.changes ?? 0,
+      ticket_grants_cleared: clearGrants.changes ?? 0,
       pool_states_cleared: clearStates.changes ?? 0,
       redemptions_cleared: clearRedemptions.changes ?? 0,
       ticket_codes_reset: resetCodes.changes ?? 0,

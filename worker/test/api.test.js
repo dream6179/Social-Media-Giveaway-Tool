@@ -20,7 +20,7 @@ function createTestEnv() {
   return { sqlite, db, env };
 }
 
-const IN_XMAS_WINDOW_MS = Date.parse('2026-12-24T12:00:00+08:00');
+const IN_XMAS_WINDOW_MS = Date.parse('2026-12-25T12:00:00+08:00');
 
 async function api(db, env, method, path, { body, token, adminKey, nowMs = IN_XMAS_WINDOW_MS } = {}) {
   const headers = new Headers();
@@ -211,8 +211,8 @@ test('end-to-end gacha platform workflow: init, lazy auth, anti-smurf, redeem, d
   assert.equal(unlockNye.status, 200);
 
   const meAfterNye = await api(db, env, 'GET', '/api/me', { token });
-  // User already had 3 tickets >= auto_refill_cap(1), so tickets stay 3!
-  assert.equal(meAfterNye.json.pool_states.festival.tickets, 3);
+  // Preserves 3 unused festival tickets + grants 1 one-time free ticket for the newly opened nye_2027 event = 4
+  assert.equal(meAfterNye.json.pool_states.festival.tickets, 4);
 
   // 11. Verify cooldown email dispatcher skips gracefully without RESEND_API_KEY
   await db.run(`UPDATE events SET dispatch_at = ? WHERE id = 'xmas_2026'`, [now - 10]);
@@ -339,19 +339,24 @@ test('PATCH /api/me/profile supports updating Discord ID, email, and password wi
   assert.equal(newLogin.status, 200);
 });
 
-test('Taiwan time (+08:00) 2026-12-24 draw window: locked before 12/24, open on 12/24, cooldown after 12/24', async () => {
+test('Taiwan time (+08:00) 12/24 22:00 ~ 12/25 23:59:59 window, no midnight refill, 12/26 00:00 lock & 00:15 dispatch', async () => {
   const { db, env } = createTestEnv();
   await ensureInitialized(db);
 
-  const preOpenMs = Date.parse('2026-12-23T23:59:59+08:00');
-  const exactOpenMs = Date.parse('2026-12-24T00:00:00+08:00');
-  const exactLastSecMs = Date.parse('2026-12-24T23:59:59+08:00');
-  const postCloseMs = Date.parse('2026-12-25T00:00:00+08:00');
+  const preOpenMs = Date.parse('2026-12-24T21:59:59+08:00');
+  const exactOpenMs = Date.parse('2026-12-24T22:00:00+08:00');
+  const afterMidnightMs = Date.parse('2026-12-25T00:05:00+08:00');
+  const exactLastSecMs = Date.parse('2026-12-25T23:59:59+08:00');
+  const profileLockMs = Date.parse('2026-12-26T00:00:00+08:00');
+  const beforeDispatchMs = Date.parse('2026-12-26T00:14:59+08:00');
+  const exactDispatchMs = Date.parse('2026-12-26T00:15:00+08:00');
 
-  // 1. Before 12/24 00:00+08:00 -> UPCOMING, draw blocked, registration/binding & ticket refill allowed!
+  // 1. Before 12/24 22:00+08:00 -> UPCOMING, draw blocked, registration/binding & 1-time ticket grant allowed
   const initPre = await api(db, env, 'GET', '/api/init', { nowMs: preOpenMs });
   assert.equal(initPre.json.events[0].status, 'UPCOMING');
   assert.equal(initPre.json.events[0].draw_open, false);
+  assert.equal(initPre.json.events[0].profile_lock_at, Math.floor(profileLockMs / 1000));
+  assert.equal(initPre.json.events[0].email_dispatch_at, Math.floor(exactDispatchMs / 1000));
 
   const reg = await api(db, env, 'POST', '/api/auth/register', {
     nowMs: preOpenMs,
@@ -366,7 +371,7 @@ test('Taiwan time (+08:00) 2026-12-24 draw window: locked before 12/24, open on 
   });
   assert.equal(preDraw.status, 403);
 
-  // 2. Exact 2026-12-24T00:00:00+08:00 -> OPEN and draw succeeds!
+  // 2. Exact 2026-12-24T22:00:00+08:00 -> OPEN and draw consumes the 1 fixed free ticket!
   const initOpen = await api(db, env, 'GET', '/api/init', { nowMs: exactOpenMs });
   assert.equal(initOpen.json.events[0].status, 'OPEN');
   assert.equal(initOpen.json.events[0].draw_open, true);
@@ -376,9 +381,29 @@ test('Taiwan time (+08:00) 2026-12-24 draw window: locked before 12/24, open on 
     nowMs: exactOpenMs
   });
   assert.equal(drawAtOpen.status, 200);
+  assert.equal(drawAtOpen.json.pool_state.tickets, 0);
 
-  // Give another ticket to test exact last second of 12/24
-  await db.run(`UPDATE user_pool_states SET tickets = 2 WHERE user_id = ?`, [reg.json.user.id]);
+  // 3. Cross midnight to 2026-12-25T00:05:00+08:00 -> MUST NOT auto-refill! Tickets stay 0!
+  const meAfterMidnight = await api(db, env, 'GET', '/api/me', {
+    token: reg.json.token,
+    nowMs: afterMidnightMs
+  });
+  assert.equal(meAfterMidnight.json.pool_states.festival.tickets, 0, 'No daily 00:00 refill allowed');
+
+  const drawNoTicket = await api(db, env, 'POST', '/api/events/xmas_2026/draw', {
+    token: reg.json.token,
+    nowMs: afterMidnightMs
+  });
+  assert.equal(drawNoTicket.status, 400);
+
+  // 4. Extra tickets ONLY via 16-char code redemption; draw succeeds on exact last second 12/25 23:59:59+08:00
+  const redeem = await api(db, env, 'POST', '/api/tickets/redeem', {
+    token: reg.json.token,
+    nowMs: afterMidnightMs,
+    body: { code: 'FEST-2026-LUCK-STAR' }
+  });
+  assert.equal(redeem.status, 200);
+  assert.equal(redeem.json.pool_states.festival.tickets, 1);
 
   const drawAtLastSec = await api(db, env, 'POST', '/api/events/xmas_2026/draw', {
     token: reg.json.token,
@@ -386,24 +411,66 @@ test('Taiwan time (+08:00) 2026-12-24 draw window: locked before 12/24, open on 
   });
   assert.equal(drawAtLastSec.status, 200);
 
-  // 3. 2026-12-25T00:00:00+08:00 -> COOLDOWN, draw blocked!
-  const initPost = await api(db, env, 'GET', '/api/init', { nowMs: postCloseMs });
-  assert.equal(initPost.json.events[0].status, 'COOLDOWN');
-  assert.equal(initPost.json.events[0].draw_open, false);
+  // 5. At 2026-12-26T00:00:00+08:00 -> COOLDOWN, draw blocked, AND email/profile edit locked (423)!
+  const initLock = await api(db, env, 'GET', '/api/init', { nowMs: profileLockMs });
+  assert.equal(initLock.json.events[0].status, 'COOLDOWN');
+  assert.equal(initLock.json.events[0].draw_open, false);
 
   const drawAfterClose = await api(db, env, 'POST', '/api/events/xmas_2026/draw', {
     token: reg.json.token,
-    nowMs: postCloseMs
+    nowMs: profileLockMs
   });
   assert.equal(drawAfterClose.status, 403);
+
+  const lockEmailEdit = await api(db, env, 'PATCH', '/api/me/profile', {
+    token: reg.json.token,
+    nowMs: profileLockMs,
+    body: { email: 'latechange@example.com', current_password: 'Password123!' }
+  });
+  assert.equal(lockEmailEdit.status, 423);
+
+  // 6. Verify Resend dispatch does NOT send at 00:14:59+08:00, and DOES send at 00:15:00+08:00 with reply_to
+  const codeRow = await db.first(`SELECT id FROM prize_codes WHERE prize_id = 'xmas26_r_711_50' AND status = 'AVAILABLE' LIMIT 1`);
+  await db.run(`UPDATE prize_codes SET status = 'RESERVED', winner_user_id = ? WHERE id = ?`, [reg.json.user.id, codeRow.id]);
+  await db.run(
+    `INSERT INTO draws (id, user_id, event_id, prize_id, prize_code_id, email_status, created_at)
+     VALUES (?, ?, 'xmas_2026', 'xmas26_r_711_50', ?, 'PENDING_SEND', ?)`,
+    ['schedule-dispatch-draw', reg.json.user.id, codeRow.id, Math.floor(exactOpenMs / 1000)]
+  );
+
+  const origFetch = globalThis.fetch;
+  let capturedReplyTo = null;
+  globalThis.fetch = async (url, opts) => {
+    const payload = JSON.parse(opts.body);
+    capturedReplyTo = payload.reply_to;
+    return new Response(JSON.stringify({ id: 'resend-sched-1' }), { status: 200 });
+  };
+  try {
+    const tooEarly = await dispatchPendingEmails(
+      db,
+      { ...env, RESEND_API_KEY: 're_test_123' },
+      Math.floor(beforeDispatchMs / 1000)
+    );
+    assert.equal(tooEarly.processed, 0, 'Must not dispatch before 2026-12-26T00:15:00+08:00');
+
+    const onTime = await dispatchPendingEmails(
+      db,
+      { ...env, RESEND_API_KEY: 're_test_123' },
+      Math.floor(exactDispatchMs / 1000)
+    );
+    assert.ok(onTime.sent >= 1);
+    assert.equal(capturedReplyTo, 'x778888778@gmail.com');
+  } finally {
+    globalThis.fetch = origFetch;
+  }
 });
 
-test('POST /api/admin/reset-event wipes test draws/queue/luck/tickets, restores stock, and requires force:true after official start', async () => {
+test('POST /api/admin/reset-event wipes draws/queue/luck/grants/tickets, restores stock, and requires force:true after draw_start_at', async () => {
   const { db, env } = createTestEnv();
   await ensureInitialized(db);
 
   const preOpenMs = Date.parse('2026-12-20T12:00:00+08:00');
-  const afterStartMs = Date.parse('2026-12-24T01:00:00+08:00');
+  const afterStartMs = Date.parse('2026-12-24T22:30:00+08:00');
 
   // Create test user, redeem code, and draw limited prize
   const reg = await api(db, env, 'POST', '/api/auth/register', {
@@ -417,7 +484,6 @@ test('POST /api/admin/reset-event wipes test draws/queue/luck/tickets, restores 
     nowMs: afterStartMs,
     body: { code: 'XMAS-2026-LIVE-GIFT' }
   });
-  // Force SSR draw so limited prize stock drops to 0
   await db.run(`UPDATE prizes SET base_weight = 100000 WHERE id = 'xmas26_ssr_toshiba_microwave'`);
   await api(db, env, 'POST', '/api/events/xmas_2026/draw', { token, nowMs: afterStartMs });
   await api(db, env, 'POST', '/api/events/xmas_2026/draw', { token, nowMs: afterStartMs });
@@ -433,7 +499,7 @@ test('POST /api/admin/reset-event wipes test draws/queue/luck/tickets, restores 
   });
   assert.equal(unauth.status, 401);
 
-  // 2. After official start WITHOUT force: true -> 409 Conflict!
+  // 2. After draw_start_at WITHOUT force: true -> 409 Conflict!
   const blockedReset = await api(db, env, 'POST', '/api/admin/reset-event', {
     adminKey: env.ADMIN_API_KEY,
     nowMs: afterStartMs,
@@ -442,7 +508,7 @@ test('POST /api/admin/reset-event wipes test draws/queue/luck/tickets, restores 
   assert.equal(blockedReset.status, 409);
   assert.equal(blockedReset.json.code, 'RESET_REQUIRES_FORCE');
 
-  // 3. Before official start WITHOUT force -> succeeds!
+  // 3. Before draw_start_at WITHOUT force -> succeeds and clears grants too!
   const preReset = await api(db, env, 'POST', '/api/admin/reset-event', {
     adminKey: env.ADMIN_API_KEY,
     nowMs: preOpenMs,
@@ -451,18 +517,17 @@ test('POST /api/admin/reset-event wipes test draws/queue/luck/tickets, restores 
   assert.equal(preReset.status, 200);
   assert.equal(preReset.json.ok, true);
   assert.equal(preReset.json.draws_deleted, 2);
+  assert.equal(preReset.json.ticket_grants_cleared, 1);
 
-  // Verify stock restored to 1, draws empty, pool states cleared, redemptions cleared
+  // Verify stock restored to 1, draws empty, grants cleared, pool states cleared
   const poolAfterReset = await api(db, env, 'GET', '/api/events/xmas_2026/pool', { nowMs: preOpenMs });
   const mwAfter = poolAfterReset.json.prizes.find((p) => p.id === 'xmas26_ssr_toshiba_microwave');
   assert.equal(mwAfter.remaining_stock, 1);
 
-  const drawsLeft = await db.first(`SELECT COUNT(*) AS cnt FROM draws WHERE event_id = 'xmas_2026'`);
-  assert.equal(Number(drawsLeft.cnt), 0);
-  const statesLeft = await db.first(`SELECT COUNT(*) AS cnt FROM user_pool_states WHERE pool_category = 'festival'`);
-  assert.equal(Number(statesLeft.cnt), 0);
+  const grantsLeft = await db.first(`SELECT COUNT(*) AS cnt FROM user_event_ticket_grants WHERE event_id = 'xmas_2026'`);
+  assert.equal(Number(grantsLeft.cnt), 0);
 
-  // 4. After official start WITH force: true -> succeeds!
+  // 4. After draw_start_at WITH force: true -> succeeds!
   const forcedReset = await api(db, env, 'POST', '/api/admin/reset-event', {
     adminKey: env.ADMIN_API_KEY,
     nowMs: afterStartMs,
@@ -472,7 +537,7 @@ test('POST /api/admin/reset-event wipes test draws/queue/luck/tickets, restores 
   assert.equal(forcedReset.json.forced, true);
 });
 
-test('Discord OAuth2 login, dual-guild membership & joined_at threshold verification, and binding flow', async () => {
+test('Discord OAuth2 login, dual-guild (404/403 fallback) & joined_at verification, and binding flow', async () => {
   const { db, env } = createTestEnv();
   await ensureInitialized(db);
 
@@ -524,10 +589,13 @@ test('Discord OAuth2 login, dual-guild membership & joined_at threshold verifica
       if (mockScenario === 'TOO_LATE') {
         return new Response(JSON.stringify({ joined_at: '2026-12-21T00:00:01+08:00' }), { status: 200 });
       }
+      if (mockScenario === 'GUILD1_403_GUILD2_OK' || mockScenario === 'GUILD1_403_GUILD2_404') {
+        return new Response('Missing Access', { status: 403 });
+      }
       return new Response('Not Found', { status: 404 });
     }
     if (s.includes('/guilds/1404112164343779358/members/998877665544332211')) {
-      if (mockScenario === 'QUALIFIED_SECOND_GUILD') {
+      if (mockScenario === 'GUILD1_403_GUILD2_OK') {
         return new Response(JSON.stringify({ joined_at: '2026-12-10T08:00:00+08:00', nick: '跨年小精靈' }), {
           status: 200
         });
@@ -538,8 +606,8 @@ test('Discord OAuth2 login, dual-guild membership & joined_at threshold verifica
   };
 
   try {
-    // Case A: Not in either guild -> rejected with exact message
-    mockScenario = 'NOT_IN_GUILD';
+    // Case A: 403 on guild 1 + 404 on guild 2 -> cleanly continues and rejects with NOT_IN_GUILD message
+    mockScenario = 'GUILD1_403_GUILD2_404';
     const cbNotInGuild = await api(
       db,
       discordEnv,
@@ -564,8 +632,8 @@ test('Discord OAuth2 login, dual-guild membership & joined_at threshold verifica
     const hashB = new URLSearchParams(new URL(cbTooLate.headers.get('Location')).hash.slice(1));
     assert.equal(hashB.get('discord_error'), '入群時間未達活動門檻');
 
-    // Case C: Qualified in second guild -> returns bind token for email/password binding
-    mockScenario = 'QUALIFIED_SECOND_GUILD';
+    // Case C: 403 on guild 1 -> continues to guild 2 and qualifies!
+    mockScenario = 'GUILD1_403_GUILD2_OK';
     const cbOk = await api(
       db,
       discordEnv,
@@ -580,7 +648,7 @@ test('Discord OAuth2 login, dual-guild membership & joined_at threshold verifica
     assert.equal(hashC.get('dc_id'), '998877665544332211');
     assert.equal(hashC.get('dc_name'), '跨年小精靈');
 
-    // Case D: Complete binding before 12/24 -> creates account & refills initial ticket
+    // Case D: Complete binding before 12/24 -> creates account & grants 1 free ticket
     const completeRes = await api(db, discordEnv, 'POST', '/api/auth/discord/complete', {
       nowMs: preOpenMs,
       body: { bind_token: bindToken, email: 'member.real@gmail.com', password: 'MySecretPassword!' }

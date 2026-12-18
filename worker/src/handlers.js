@@ -164,6 +164,8 @@ async function buildUserProfilePayload(db, user, now, supportEmail) {
 
 function serializeEvent(ev, dispatchLocked, now) {
   const runtime = resolveEventRuntimeStatus(ev, now);
+  const lockAt = ev.dispatch_lock_at != null ? Number(ev.dispatch_lock_at) : null;
+  const dispatchAt = ev.dispatch_at != null ? Number(ev.dispatch_at) : null;
   return {
     id: ev.id,
     name: ev.name,
@@ -176,8 +178,10 @@ function serializeEvent(ev, dispatchLocked, now) {
     auto_refill_cap: Number(ev.auto_refill_cap || 0),
     draw_start_at: ev.draw_start_at != null ? Number(ev.draw_start_at) : null,
     draw_end_at: ev.draw_end_at != null ? Number(ev.draw_end_at) : null,
-    dispatch_lock_at: ev.dispatch_lock_at != null ? Number(ev.dispatch_lock_at) : null,
-    dispatch_at: ev.dispatch_at != null ? Number(ev.dispatch_at) : null,
+    dispatch_lock_at: lockAt,
+    profile_lock_at: lockAt,
+    dispatch_at: dispatchAt,
+    email_dispatch_at: dispatchAt,
     dispatch_locked: dispatchLocked,
     sort_order: Number(ev.sort_order || 0)
   };
@@ -877,8 +881,10 @@ export async function handleApiRequest(request, env, db, options = {}) {
       const nextStatus = body.status ?? existing.status;
       const nextDrawStartAt = body.draw_start_at !== undefined ? body.draw_start_at : existing.draw_start_at;
       const nextDrawEndAt = body.draw_end_at !== undefined ? body.draw_end_at : existing.draw_end_at;
-      const nextLockAt = body.dispatch_lock_at !== undefined ? body.dispatch_lock_at : existing.dispatch_lock_at;
-      const nextDispatchAt = body.dispatch_at !== undefined ? body.dispatch_at : existing.dispatch_at;
+      const lockInput = body.profile_lock_at !== undefined ? body.profile_lock_at : body.dispatch_lock_at;
+      const dispatchInput = body.email_dispatch_at !== undefined ? body.email_dispatch_at : body.dispatch_at;
+      const nextLockAt = lockInput !== undefined ? lockInput : existing.dispatch_lock_at;
+      const nextDispatchAt = dispatchInput !== undefined ? dispatchInput : existing.dispatch_at;
       const nextCap = body.auto_refill_cap !== undefined ? body.auto_refill_cap : existing.auto_refill_cap;
 
       await db.run(
