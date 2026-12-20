@@ -61,8 +61,10 @@ test('end-to-end gacha platform workflow: init, lazy auth, anti-smurf, redeem, d
   assert.equal(initRes.status, 200);
   assert.equal(initRes.json.events.length, 2);
   assert.equal(initRes.json.events[0].id, 'xmas_2026');
+  assert.equal(initRes.json.events[0].name, '2026 年終活動抽獎');
   assert.equal(initRes.json.events[0].status, 'OPEN');
-  assert.equal(initRes.json.events[1].id, 'nye_2027');
+  assert.equal(initRes.json.events[1].id, 'cny_2027');
+  assert.equal(initRes.json.events[1].name, '2027 新春卡池');
   assert.equal(initRes.json.events[1].status, 'LOCKED');
 
   // 2. Public pool browsing without auth
@@ -119,8 +121,8 @@ test('end-to-end gacha platform workflow: init, lazy auth, anti-smurf, redeem, d
   assert.equal(loginEmail.status, 200);
   const token = loginEmail.json.token;
 
-  // 5. Locked event cannot be drawn
-  const lockedDraw = await api(db, env, 'POST', '/api/events/nye_2027/draw', { token });
+  // 5. Locked event (cny_2027) cannot be drawn
+  const lockedDraw = await api(db, env, 'POST', '/api/events/cny_2027/draw', { token });
   assert.equal(lockedDraw.status, 403);
 
   // 6. Redeem 16-char code (lowercase, no hyphens)
@@ -203,16 +205,16 @@ test('end-to-end gacha platform workflow: init, lazy auth, anti-smurf, redeem, d
   assert.equal(patchLocked.status, 423);
   assert.match(patchLocked.json.error, /派信作業中暫停修改/);
 
-  // 10. Verify cross-event festival inheritance when nye_2027 opens
-  const unlockNye = await api(db, env, 'PATCH', '/api/admin/events/nye_2027', {
+  // 10. Verify cross-event festival inheritance when cny_2027 opens
+  const unlockCny = await api(db, env, 'PATCH', '/api/admin/events/cny_2027', {
     adminKey: env.ADMIN_API_KEY,
     body: { status: 'OPEN' }
   });
-  assert.equal(unlockNye.status, 200);
+  assert.equal(unlockCny.status, 200);
 
-  const meAfterNye = await api(db, env, 'GET', '/api/me', { token });
-  // Preserves 3 unused festival tickets + grants 1 one-time free ticket for the newly opened nye_2027 event = 4
-  assert.equal(meAfterNye.json.pool_states.festival.tickets, 4);
+  const meAfterCny = await api(db, env, 'GET', '/api/me', { token });
+  // Preserves 3 unused festival tickets + grants 1 one-time free ticket for the newly opened cny_2027 event = 4
+  assert.equal(meAfterCny.json.pool_states.festival.tickets, 4);
 
   // 11. Verify cooldown email dispatcher skips gracefully without RESEND_API_KEY
   await db.run(`UPDATE events SET dispatch_at = ? WHERE id = 'xmas_2026'`, [now - 10]);

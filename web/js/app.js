@@ -387,8 +387,10 @@ function renderThemeAndHero() {
   $('event-title').textContent = ev.name;
   $('pool-category-chip').textContent = `${ev.pool_category === 'festival' ? '節慶卡池' : ev.pool_category}・跨節日共享券與好運值`;
   $('ticket-pool-tag').textContent = ev.pool_category;
-  $('card-front-title').textContent = ev.id === 'nye_2027' ? '2027 跨年幸運禮盒' : `${ev.name} 幸運禮盒`;
-  $('card-front-eyebrow').textContent = ev.id === 'nye_2027' ? 'NEW YEAR EVE EDITION' : 'CHRISTMAS EDITION';
+  $('card-front-title').textContent =
+    ev.id === 'cny_2027' ? '2027 新春開運禮盒' : ev.id === 'xmas_2026' ? '2026 年終幸運禮盒' : `${ev.name} 幸運禮盒`;
+  $('card-front-eyebrow').textContent =
+    ev.id === 'cny_2027' ? 'LUNAR NEW YEAR 2027' : 'YEAR-END 2026 EDITION';
 
   const badge = $('event-status-badge');
   badge.className = 'status-badge';

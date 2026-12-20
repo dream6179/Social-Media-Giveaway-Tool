@@ -175,8 +175,59 @@ const XMAS_2026_PRIZES = [
     id: 'xmas26_n_fortune',
     event_id: 'xmas_2026',
     tier: 'N',
-    name: '2026 聖誕暖心幸運祝福籤',
-    description: '附贈節慶專屬祝福語並累積 +10 好運值，提升下一次抽出 SSR 大獎的機率！',
+    name: '2026 年終暖心幸運祝福籤',
+    description: '附贈年終專屬祝福語並累積 +10 好運值，提升下一次抽出 SSR 大獎的機率！',
+    base_weight: 500,
+    is_grand_prize: 0,
+    is_unlimited: 1,
+    total_stock: 0,
+    codePrefix: null
+  }
+];
+
+const CNY_2027_PRIZES = [
+  {
+    id: 'cny27_ssr_grand',
+    event_id: 'cny_2027',
+    tier: 'SSR',
+    name: '2027 新春開運特獎（敬請期待）',
+    description: '2027 農曆新春壓軸限量大獎，將於新春活動開跑前正式揭曉！',
+    base_weight: 50,
+    is_grand_prize: 1,
+    is_unlimited: 0,
+    total_stock: 2,
+    codePrefix: 'CNY27-SSR'
+  },
+  {
+    id: 'cny27_sr_redpacket',
+    event_id: 'cny_2027',
+    tier: 'SR',
+    name: '2027 新春紅包點數好禮（敬請期待）',
+    description: '新春開局專屬點數紅包序號。',
+    base_weight: 150,
+    is_grand_prize: 0,
+    is_unlimited: 0,
+    total_stock: 10,
+    codePrefix: 'CNY27-SR'
+  },
+  {
+    id: 'cny27_r_giftcard',
+    event_id: 'cny_2027',
+    tier: 'R',
+    name: '2027 新春超商暖心商品卡（敬請期待）',
+    description: '過年走春暖心補給電子商品卡。',
+    base_weight: 300,
+    is_grand_prize: 0,
+    is_unlimited: 0,
+    total_stock: 30,
+    codePrefix: 'CNY27-R'
+  },
+  {
+    id: 'cny27_n_fortune',
+    event_id: 'cny_2027',
+    tier: 'N',
+    name: '2027 新春開運御守籤',
+    description: '滿滿新春祝福與 +10 好運值加成，延續節慶好手氣！',
     base_weight: 500,
     is_grand_prize: 0,
     is_unlimited: 1,
@@ -266,7 +317,6 @@ async function applyDataMigrations(db, now) {
        WHERE id = 'xmas_2026'`,
       [XMAS_2026_DRAW_START_AT, XMAS_2026_DRAW_END_AT, XMAS_2026_DISPATCH_LOCK_AT, XMAS_2026_DISPATCH_AT]
     );
-    // Backfill per-event grant records for any user who previously received initial refill
     await db.run(
       `INSERT OR IGNORE INTO user_event_ticket_grants (user_id, event_id, granted_amount, granted_at)
        SELECT user_id, last_refill_event_id, 1, updated_at
@@ -274,6 +324,35 @@ async function applyDataMigrations(db, now) {
        WHERE last_refill_event_id IS NOT NULL`
     );
     await db.run(`INSERT OR IGNORE INTO schema_migrations (id, applied_at) VALUES (?, ?)`, [migV4, now]);
+  }
+
+  const migV5 = '20261220_merge_2026_and_add_cny_2027';
+  const appliedV5 = await db.first(`SELECT 1 AS ok FROM schema_migrations WHERE id = ?`, [migV5]);
+  if (!appliedV5) {
+    // 1. Merge 2026 pools: rename xmas_2026 -> 2026 年終活動抽獎 & remove unused nye_2027
+    await db.run(`UPDATE events SET name = '2026 年終活動抽獎' WHERE id = 'xmas_2026'`);
+    await db.run(
+      `UPDATE prizes
+       SET name = '2026 年終暖心幸運祝福籤',
+           description = '附贈年終專屬祝福語並累積 +10 好運值，提升下一次抽出 SSR 大獎的機率！'
+       WHERE id = 'xmas26_n_fortune'`
+    );
+    await db.run(
+      `DELETE FROM prize_codes
+       WHERE status = 'AVAILABLE' AND prize_id IN (SELECT id FROM prizes WHERE event_id = 'nye_2027')`
+    );
+    await db.run(`DELETE FROM prizes WHERE event_id = 'nye_2027'`);
+    await db.run(`DELETE FROM events WHERE id = 'nye_2027'`);
+
+    // 2. Add locked 2027 新春卡池 (cny_2027)
+    await db.run(
+      `INSERT OR IGNORE INTO events (id, name, pool_category, theme_key, status, auto_refill_cap, draw_start_at, draw_end_at, dispatch_lock_at, dispatch_at, sort_order)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ['cny_2027', '2027 新春卡池', 'festival', 'cny_beige', 'LOCKED', 1, null, null, null, null, 2]
+    );
+    await upsertPrizesWithCodes(db, CNY_2027_PRIZES);
+
+    await db.run(`INSERT OR IGNORE INTO schema_migrations (id, applied_at) VALUES (?, ?)`, [migV5, now]);
   }
 }
 
@@ -289,16 +368,12 @@ export async function ensureInitialized(db) {
     return;
   }
 
-  // 2027-01-01 20:00:00+08:00
-  const nyeDispatchAt = Math.floor(Date.parse('2027-01-01T20:00:00+08:00') / 1000);
-  const nyeLockAt = nyeDispatchAt - 300;
-
   await db.run(
     `INSERT OR IGNORE INTO events (id, name, pool_category, theme_key, status, auto_refill_cap, draw_start_at, draw_end_at, dispatch_lock_at, dispatch_at, sort_order)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       'xmas_2026',
-      '2026 聖誕節',
+      '2026 年終活動抽獎',
       'festival',
       'christmas_beige',
       'OPEN',
@@ -314,62 +389,10 @@ export async function ensureInitialized(db) {
   await db.run(
     `INSERT OR IGNORE INTO events (id, name, pool_category, theme_key, status, auto_refill_cap, draw_start_at, draw_end_at, dispatch_lock_at, dispatch_at, sort_order)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    ['nye_2027', '2027 跨年夜', 'festival', 'nye_beige', 'LOCKED', 1, null, null, nyeLockAt, nyeDispatchAt, 2]
+    ['cny_2027', '2027 新春卡池', 'festival', 'cny_beige', 'LOCKED', 1, null, null, null, null, 2]
   );
 
-  const nyePreviewPrizes = [
-    // 2027 NYE preview prizes
-    {
-      id: 'nye27_ssr_bundle',
-      event_id: 'nye_2027',
-      tier: 'SSR',
-      name: '2027 跨年豪華電競點數大禮包',
-      description: '迎接嶄新年度的頂級限量跨年大獎（跨年夜開放抽選）。',
-      base_weight: 50,
-      is_grand_prize: 1,
-      is_unlimited: 0,
-      total_stock: 2,
-      codePrefix: 'NYE27-SSR'
-    },
-    {
-      id: 'nye27_sr_points',
-      event_id: 'nye_2027',
-      tier: 'SR',
-      name: 'Steam / MyCard 300 元序號',
-      description: '新年開局必備遊戲點數序號。',
-      base_weight: 180,
-      is_grand_prize: 0,
-      is_unlimited: 0,
-      total_stock: 10,
-      codePrefix: 'NYE27-SR'
-    },
-    {
-      id: 'nye27_r_drink',
-      event_id: 'nye_2027',
-      tier: 'R',
-      name: '跨年元氣能量飲電子兌換券',
-      description: '陪你一起守歲倒數的暖心補給。',
-      base_weight: 270,
-      is_grand_prize: 0,
-      is_unlimited: 0,
-      total_stock: 20,
-      codePrefix: 'NYE27-R'
-    },
-    {
-      id: 'nye27_n_fortune',
-      event_id: 'nye_2027',
-      tier: 'N',
-      name: '2027 新年開運御守籤',
-      description: '滿滿新年祝福與 +10 好運值加成，延續節慶好手氣！',
-      base_weight: 500,
-      is_grand_prize: 0,
-      is_unlimited: 1,
-      total_stock: 0,
-      codePrefix: null
-    }
-  ];
-
-  await upsertPrizesWithCodes(db, [...XMAS_2026_PRIZES, ...nyePreviewPrizes]);
+  await upsertPrizesWithCodes(db, [...XMAS_2026_PRIZES, ...CNY_2027_PRIZES]);
   await db.run(
     `INSERT OR IGNORE INTO schema_migrations (id, applied_at) VALUES (?, ?)`,
     ['20261216_update_xmas26_prizes_v2', now]
@@ -381,6 +404,10 @@ export async function ensureInitialized(db) {
   await db.run(
     `INSERT OR IGNORE INTO schema_migrations (id, applied_at) VALUES (?, ?)`,
     ['20261218_xmas26_window_v2_and_ticket_grants', now]
+  );
+  await db.run(
+    `INSERT OR IGNORE INTO schema_migrations (id, applied_at) VALUES (?, ?)`,
+    ['20261220_merge_2026_and_add_cny_2027', now]
   );
 
   // Seed 16-character ticket redemption codes (xxxx-xxxx-xxxx-xxxx)

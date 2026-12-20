@@ -44,6 +44,16 @@ html[data-theme="nye_beige"] {
   --accent-warm-soft: #FBF4E8;
 }
 
+/* 2027 Lunar New Year Theme Tokens (cny_beige) */
+html[data-theme="cny_beige"] {
+  --accent-primary: #B83B2A;
+  --accent-primary-hover: #962E20;
+  --accent-secondary: #D49B42;
+  --accent-gold: #C88C34;
+  --accent-soft: #FBF0EA;
+  --accent-warm-soft: #FCF5E8;
+}
+
 *,
 *::before,
 *::after {
